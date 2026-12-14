@@ -464,3 +464,63 @@ captain 桌面真点截图（已逐张读图）：`D:\work\.tmp\t18c.png`（00:3
 观察（非缺陷）：`GET /api/auto-e2e/state?env=dev` 返回的 `env` 为 `dev` 而 `activeEnv` 仍是 store 的 active（index.js:895-915、978-979）；UI 不传该参数，无用户可见影响。
 
 **verdict：needs_revision**（F1 中未满足「两者在面板顶部全局可见」；F2/F3 低）。
+
+## ⑩ t21 复审（t20 第 2 轮：F1/F2 修复 + t16 验收；2026-12-15 00:5x，verifier）
+
+复审时间 2026-12-15 00:50–00:55（Asia/Shanghai）。按 captain 指令基于 t22 完成后的冻结字节执行（t20 之后 builder 又跑了 t22，且 t21 早期运行曾与 t22 半写文件撞车）。
+
+### ① 被审字节（与 t22 结单一致，两次哈希未变）
+
+- `index.js`：`455C910660A3695F371D26FEE66A4B949311B72277730BD894FCFC58758C248B`
+- `client.js`：`26CD8EDE50B9FF70C6970F61C6BC08165C90D79E4BB2E8480013BD32F42D05EB`
+
+### ② 功能逐项
+
+| 验收点 | 结论 | 证据 |
+|---|---|---|
+| t20 F1：未保存草稿与报错跨 tab 保留 | ✅ | 两个 tab 均保持挂载、`display:none` 切换（client.js:730/735）；`test/t12-ui.mjs` 断言「切到用例 tab 再切回，草稿行 `ZZ_DRAFT` 与值仍在」（t12-ui 用例 13）通过；切换/删除环境清空草稿（用例 15）通过。 |
+| t20 F2：报错行号对应用户可见行 | ✅ | client.js:356-381 提交前过滤空 KEY 行但保留 `visibleRow=index+1`，catch 中把服务端 `row N` 重写为可见行号；t12-ui 用例 14 断言「第 6 行非法报 row 6、不出现 row 5」通过。 |
+| t22 F1：Run All 条两 tab 均可见 | ✅ | 已提到 cases-view/vars-view 之外（client.js:712-727）；t12-ui 用例 16 断言切 vars tab 后 `data-e2e-run-all`/`data-e2e-run-all-bar` 仍存在且无 `display:none` 祖先，通过。 |
+| t22 F2：/run-all 响应字段 | ✅ | 独立脚本 `D:\work\.tmp\t21-review.mjs` B 段：临时项目两条用例（fail 新 / pass 旧）→ `total=2 executed=1 stoppedEarly=true failureRate=1 failureRatio=1 threshold=0.3 runs=[zz-21-fail]`（30% 规则生效）。 |
+| t22 F3：/settings 同时带 repoRoot+title | ✅ | t21-review A 段：POST `{repoRoot:temp, title:'t21合并标题'}` → settings.json `repoRoot=temp` 且 `titles[temp]='t21合并标题'`，state.title 回显；测试后备份恢复 settings.json 为 `{"repoRoot":"D:\\work","titles":{}}`。 |
+| t16 验收：保存→切 tab→持久化 | ✅ | test/t17-review 再次 exit 0：非法 key 400 带 row 且不落盘、合法保存可重载、GET/state 与 store 一致、未保存不伪造。 |
+| t16 验收：凭据仅存本地 store；导出不落项目 | ✅ | index.js:1141-1165 导出只返回文本；index.js 仅 `writeJson` 与 evidence 两处 `writeFileSync`；泄漏扫描：仓库树仅 `test/t12-ui.mjs`（夹具）命中 `NotARealSecret`，workspace 仅 legacy `secrets.json`；D:\work 及 D:\work\.dsh-auto-e2e 无 `.env*` 文件。 |
+| t16 验收：环境隔离 / default 不可删 | ✅ | t17-review 通过（同名 key default 与隔离 env 不串、default 不可删、activeEnv 注入、用例 env 优先）。 |
+| t16 验收：legacy 仅空 store 导入一次 | ✅ | t21-review C 段（临时 DSH_HOME 子进程）：legacy vars+secrets 首次导入 default `{LEGACY_ONE, LEGACY_SECRET}`；改 legacy 后二次 loadStore 不重复导入。 |
+| 七脚本回归 | ✅ | 最终字节上串行重跑：client-smoke / routes-smoke / run-selftest / verify-secret-keep / t9-review / t7-review / t12-ui 全 exit 0（日志 `D:\work\.tmp\t21g-*.log`）。另 t17-review、repro-vars2 也 exit 0。 |
+| 真实桌面 UI | ✅（captain 提供） | captain 桌面真点：环境变量 tab 文案、右上环境切换 default↔test、Run All 条两 tab 均可见右对齐在列表上方、标题改名保存/持久化/清空回退默认、切换项目 D:\work→.tmp→D:\work（见 captain 消息与 `D:\work\.tmp\t18c/d/e.png`）；verifier 本机无桌面工具未亲自点击。 |
+
+### ③ 观察（不阻塞 t20/t22 verdict）
+
+- `test/t13-f5.mjs`（不在七脚本内）偶发失败：`homepage-smoke` 的 c3 截图检查对窗口尺寸敏感——基线 `D:\work\.dsh-auto-e2e\baselines\homepage-smoke\c3.png` 为 1262x568，冷启动/刚开浏览器偶发截出 1258x566（内容相同，已读图确认），agent-browser diff 报 `mismatch 100% > allowed 0.5%`；热态 0.4–1s 通过（0%）。该问题早于 t20/t22，建议后续给基线记录/容忍 2–4px 尺寸差或统一 viewport。
+- t21 首轮曾跑在 builder t22 半写字节上导致多条脚本报 "case not found"/outcome undefined；这些失败不作数，已按 captain 指令在冻结字节上全部重跑。
+
+**verdict：pass（t21 复审 t20 + t16 验收，冻结字节 455C9106…/26CD8EDE…）。**
+
+## ⑪ t23 复审 t22（round-2：Run All 跨 tab / run-all 字段 / settings 原子写；2026-12-15 00:5x，verifier）
+
+复审时间 2026-12-15 00:56–01:00（Asia/Shanghai）。与 ⑩ 同一份冻结字节（t22 之后无人再改）。
+
+### ① 被审字节
+
+- `index.js`：`455C910660A3695F371D26FEE66A4B949311B72277730BD894FCFC58758C248B`
+- `client.js`：`26CD8EDE50B9FF70C6970F61C6BC08165C90D79E4BB2E8480013BD32F42D05EB`
+- `test/routes-smoke.mjs`：`689667AF3BFCA777617E6CEA75309A7C0BA44650C41169F9CFB68B98ED348703`；`test/t12-ui.mjs`：`5CDA3D9C035E2A72DFFAED5396996BA5EC06F2FDA06494E35971E6FF807855D5`
+- 对照 t18 结单：index.js 同（C383EC0E→455C9106 为 t22 改动后）；client.js 由 190E6C2A→8EE1D934（t20）→26CD8EDE（t22）。
+
+### ② t22 三项修复逐项
+
+| 项 | 结论 | 证据 |
+|---|---|---|
+| F1：Run All 条移出两 view，两 tab 可见 | ✅ | client.js:712-727 Run All 条位于 tabs 之下、cases-view/vars-view 之前；t12-ui 块 16 用 findPathTo 断言切 vars tab 后 Run All 按钮与条均存在、无任何祖先 `style.display==='none'`（exit 0）。桌面：v22e.png（00:46:05）显示「环境变量」tab 激活时右上 Run All 可见；v22d.png 显示标题内联编辑（保存/取消）时 Run All 仍在；v22a.png 显示「用例」tab 时 Run All 在列表上方靠右。 |
+| F2：/run-all 响应含 failureRatio 与 threshold | ✅ | index.js:824-850 初始化 `{failureRatio:0, threshold:0.3}`，每轮 `failureRatio=failureRate`，停止用 `failureRatio > threshold`；我独立脚本 `D:\work\.tmp\t21-review.mjs` B 段输出 `failureRate=1 failureRatio=1 threshold=0.3 executed=1/2 stoppedEarly=true`（exit 0）；routes-smoke 的 t18 块断言通过。 |
+| F3：/settings 同时带 repoRoot+title 原子写 | ✅ | index.js saveSettingsPatch(patch, rootOverride)/POST settings 收集 patch 一次写盘；t21-review A 段 `{repoRoot:temp,title}` → settings.json 中 `titles[temp]=标题`、`state.title` 回显，原根无残留（exit 0）；settings.json 现已恢复 `{"repoRoot":"D:\\work","titles":{}}`。 |
+
+### ③ 验收项
+
+- `node --check index.js`、`node --check client.js` exit 0。
+- 七脚本在冻结字节上串行重跑全 exit 0（D:\work\.tmp\t21g-*.log）：client-smoke、routes-smoke、run-selftest、verify-secret-keep、t9-review、t7-review、t12-ui。另 t17-review、repro-vars2、独立 t21-review 均 exit 0。
+- 真实桌面 UI：v22a/d/e（captain 真点、verifier 逐张读图确认）覆盖标题改名内联编辑、环境变量 tab 下 Run All 可见、用例 tab 下列表与 Run All 位置；verifier 本机无桌面自动化工具，未亲自点击，逻辑渲染证据为 t12-ui。
+- 观察（非 t22 引入，不阻塞）：`test/t13-f5.mjs` 偶发失败——`homepage-smoke` c3 基线 1262x568 与冷启动偶发截图的 1258x566 尺寸差导致 diff 报 100% mismatch（内容相同）；建议后续给基线检查加尺寸容忍或固定 viewport。
+
+**verdict：pass（t23 复审 t22，冻结字节 455C9106…/26CD8EDE…）。**
