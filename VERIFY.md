@@ -1,0 +1,380 @@
+# VERIFY.md — t5 独立验证报告
+
+- 执行者：verifier（agent-4）；全部结论来自**自己造的临时用例 + 自己复跑**，不采信 builder 的自测输出。
+- 环境：Windows 11 / Node 22.19 / agent-browser 0.45.0（`C:\Users\lo2\AppData\Local\pnpm\global\v11\…\agent-browser\bin\agent-browser.js`）/ DSH profile `desktop`。
+- 时间：2026-12-13 21:30–21:42。
+
+## 结论：needs_revision（有条件不通过）
+
+竖切功能可用：5 条路由、三 tab 面板、判定/超时/排序/变量打码主链路都对。但发现 4 个缺陷，其中 1 个必须修：
+
+| # | 严重度 | 缺陷 |
+|---|---|---|
+| F1 | **高** | 失败证据 `batch.json` 的 `items[].command` 保留变量替换后的**明文 secret**；`run.json`/`stdoutRaw` 已脱敏，唯此文件漏 |
+| F2 | 中 | 超时后采集证据被阻塞：`timeoutMs=1200` 的用例端到端要 13.5–24.7s，`failure.png` 可能缺失（命中 20s 截图超时） |
+| F3 | 低 | `coldStart` 恒为 `false`（`index.js:479`），测速无法区分冷/热 |
+| F4 | 低 | `durationMs` 含证据采集+checks 尾巴，与 DESIGN §5.7「t1=exit」口径不同 |
+
+## 复跑基线（全绿）
+
+| 命令 | 结果 |
+|---|---|
+| `node test/client-smoke.mjs` | ✅ |
+| `node test/routes-smoke.mjs` | ✅（首次失败是 fixture server 4517 未起，非代码问题；起 server 后 OK） |
+| `node test/run-selftest.mjs` | ✅ homepage-smoke `通过验证`，1069–1084ms |
+| 安装态 | `~/.dsh/profiles/desktop/package.json` 的 bundles 含 `@local/dsh-auto-e2e`（`link:D:/work/dsh-auto-e2e`）✅ |
+
+## 优先级 1：判定不靠 exit code ✅
+
+红底图 vs 浅色基线（临时用例 `zz-verify-red-vs-baseline`）：agent-browser **exit=0**，`mismatch 99.48271243945447%`，插件判 **不通过**，`exitCode:0` 如实记录。判定确实读 `data.match/mismatchPercentage`。
+
+## 优先级 2：超时兜底 ✅ 判定 / ⚠️ 收尾慢
+
+- `timeoutMs=1200`，`wait 60000`：`timedOut=true`、`attempts=2`（默认重试 1 次）、`failedStep.index=0`、证据落盘、判 `不通过`。判定正确。
+- 但端到端 **13.5–24.7s**。探针定位：spawn→kill→close 仅 ~300ms（`taskkill` 正常），时间花在杀进程后的 `collectScreenshot`：一次 20.0s（命中 `SCREENSHOT_TIMEOUT_MS=20_000`，`failure.png` 缺失），一次 ~10.5s（截图成功）。普通失败（未杀进程）证据采集只要 ~0.3s。
+- 影响：跑失败的用例要等很久才出结果，且最该看截图的超时场景反而没截图。
+
+## 优先级 3：测速（同夹具，如实标场景）
+
+| 场景 | 端到端 `durationMs` | agent 侧 `batchMs` |
+|---|---|---|
+| 热跑 ×5 | 523 / 547 / 589 / 590 / 731 → **P50 589ms** | 176 / 184 / 207 / 209 / 297 → P50 207ms |
+| 冷跑（`agent-browser close` 后） | **4970ms**（batch 4614ms） | — |
+
+对照（研究已记录）：Playwright 单测 0.95–1.7s、真实 CI 4.3s+4.8s；LLM 浏览器 agent 单任务 47–113s。
+
+- 热态比 Playwright **单测**快 1.6–2.9×；但夹具/场景不同，**不能**当普适结论。
+- 比 LLM agent 快约 **80–190×**，`100×` 量级成立。
+- **冷启动（~5s）对 Playwright 无优势**；对用户/对外**不要**宣称「比市面上 E2E 快 100 倍」，只可宣称「比 LLM 驱动的浏览器 agent 快约 100 倍；比脚本型 E2E 快约 2 倍（热态）」。
+
+## 优先级 4：脱敏
+
+- ✅ `/api/auto-e2e/variables` 只回 `masked: "••••••"`；`run.json` 与 `stdoutRaw` 无明文。
+- ❌ 证据 `batch.json` 的 `items[1].command = ["eval","document.title='VERIFY_MARKER_9f3a4c_DO_NOT_LEAK'"]`——变量替换后的明文进了证据文件。复现与固定证据见 `test/secret-leak-evidence.json`（marker 是假密钥）。
+- 原因：`index.js:450-456` 落盘 `items: last.items` 未脱敏，`redact()` 只作用于 `stdout/stderr` 字符串。
+
+## 其它核对
+
+- 列表按 `createdAt` 倒序 ✅（`21:32` 在 `21:30` 前）。
+- 面板列表只给状态，失败原因要点进「详情」看 `latestRun.failedStep.error`；能用，但「跑失败→一眼看到原因」偏弱。
+- **未实现（对照 DESIGN 二期，不算竖切缺陷）**：Run All / 失败>30% 暂停询问、agent 回填修复循环、`待验证/修复中` 状态流转、TS/PW 脚本编译。`/run-all` 路由不存在，`index.js` 无 `agents.` 调用，Run All 按钮置灰。
+- `get_goal` 无关；`homepage-smoke` 依赖 fixture server `127.0.0.1:4517`，server 不在时该用例会报 `ERR_CONNECTION_REFUSED` 判不通过（环境耦合，非缺陷）。
+
+## 视觉确认：pending ⏳
+
+左侧面板/图标需用户 `Ctrl+Shift+R` 后肉眼确认；本机 windows-mcp 缺失，无法截图，不冒充通过。
+
+## 复现
+
+```powershell
+cd D:\work\dsh-auto-e2e
+node test/fixture/server.mjs           # 另开一个进程常驻 4517
+node test/verify-independent.mjs       # 红底图判定 / 超时 / 证据泄漏 / 热跑 5 次
+node test/verify-secret-keep.mjs       # 固定泄漏证据 + 冷启动耗时
+```
+
+## 修复建议（按序）
+
+1. **F1**：写 `batch.json` 前对 `items` 递归 `redact`（尤其 `command` 数组 join 成字符串再脱敏），或落盘改用 `--omit-command` + 单独存脱敏后的 steps。
+2. **F2**：超时 kill 后先 `agent-browser close`（或重置会话）再截屏；或给 `collectScreenshot` 独立 3s 短超时并在 run 记录 `timeoutTailMs`，截图缺失时回退用 kill 前截屏。
+3. **F3**：daemon 未运行 / `close` 后首跑时置 `coldStart=true`，为测速口径服务。
+4. **F4**：`durationMs` 拆成 `batchMs / checksMs / evidenceMs` 三段，对外仍可报总耗时。
+
+## 我新增的文件（未改任何实现）
+
+- `test/verify-independent.mjs`（4 类独立验证，自删临时用例、恢复 secrets）
+- `test/verify-secret-keep.mjs`（F1 固定证据 + 冷启动测量）
+- `test/secret-leak-evidence.json`（F1 证据：marker、泄漏字段、`run.json` 未泄漏）
+
+## 环境遗留
+
+fixture server 仍由后台 job `pwsh-c6c30aa8cd284073` 常驻 4517，供后续复跑；不需要时关掉。
+
+---
+
+# t7 复审（round 2）：t6 对 F1–F4 的修复
+
+- 执行者：verifier；2026-12-13 21:44–21:47；**全部自己复跑**，未改实现。
+- 复跑脚本：`test/t7-review.mjs`（对抗性 secret / 超时收尾 / coldStart / 计时 / 红底图反证）。
+- 结论：**needs_revision**。F2/F3/F4 成立，F1 **只修好一半**，出现 F5。
+
+## 逐条结论
+
+| 项 | 结论 | 证据 |
+|---|---|---|
+| F1 证据明文 secret | ❌ **部分失败**（argv 已修，error 与 stdoutRaw 仍泄漏） | 见 F5 |
+| F2 超时收尾 | ✅ 成立 | wallMs **1759**、totalMs **1756**、durationMs 1491、evidenceMs **262**、timedOut=true、`failure.png` **9849B**；热态重跑 1764ms；t6 自测 `f2-timeout.mjs` 1986ms |
+| F3 coldStart | ✅ 成立 | `close` 后首跑 `coldStart=true`、`batchMs=4443`；紧随其后 `false`、`batchMs=194`；f2 首跑 true / 热态 false |
+| F4 计时口径 | ✅ 成立且 DESIGN 已同步更新 | `durationMs === batchMs`、`totalMs ≥ durationMs`、`totalMs-(durationMs+checksMs+evidenceMs)=3ms`；run.json 含 `totalMs/checksMs/evidenceMs`；DESIGN §5.7、§8 已写「t6 修正」口径 |
+| 红底图反证 | ✅ 仍判不通过 | exit=0、mismatch 99.4827%、outcome 不通过 |
+| 回归 | ✅ 全绿 | `client-smoke`、`routes-smoke`、`run-selftest`、`f2-timeout` 全 exit 0（routes-smoke 跑通时 homepage-smoke durationMs=502，纯执行） |
+
+## F5（新，高）：secret 的「转义变体」仍会进证据与面板
+
+- 测试 secret：`p@ss.word*[中文]^$|\/"&+?(){}$&`（含反斜杠、双引号、正则元字符、中文），用例 `eval` 抛错。
+- `items[].command` / `failedStep.command` 已正确脱敏为 `***` ✅。
+- 但 `batch.json` 里两处仍可读到密码：
+  - `items[1].error`：`Evaluation error: Error: p@ss.word*[中文]^$|/"&+?(){}$& …`（JS 求值时丢掉了反斜杠，变成"脱掉转义"的变体）
+  - `stdoutRaw`：同一条 error 的 JSON 转义形态
+- 同一个 error 还进了 `run.json.failedStep.error`、`case.history[0].error`；面板详情与历史行会直接显示 → **用户可见密码**（`client.js:187/198`）。
+- 根因：`redact()` 只做字面量 `split(secret).join('***')`（`index.js:98`），匹配不到 secret 的 JSON/JS 转义投影与「去反斜杠」投影。
+- 复现：`test/t7-review.mjs`（F1 段）或探针输出（已写进本节）。
+
+修复建议：`redact` 的替换集合扩为 `{原文, JSON.stringify 内层, JS 转义（\、'、"、\n）, secret.replaceAll('\\','')}`；并补一条含反斜杠/引号的对抗性 secret 自测断言（现有自测只用了普通 marker，漏掉这类）。
+
+## 复现命令
+
+```powershell
+cd D:\work\dsh-auto-e2e
+node test/fixture/server.mjs      # 常驻 4517（当前 pid=39596）
+node test/t7-review.mjs           # F1 对抗 / F2 / F3 / F4 / 红底图
+node test/routes-smoke.mjs && node test/run-selftest.mjs && node test/client-smoke.mjs && node test/f2-timeout.mjs
+```
+
+---
+
+# t9 复审（round 3）：t8 对 F5 的修复
+
+- 执行者：verifier；2026-12-13 21:51–21:54；**独立复跑**，未复用 t8 的用例，未改实现。
+- 新增独立对抗脚本：`test/t9-review.mjs`（4 条自造用例，secret 含 `\t \n \r ' " \ 中文 ${x} $& | () [] {}` 与 280 字符超长值）；F1–F4 仍用 `test/t7-review.mjs` 复跑。
+- 结论：**pass**。F1 彻底消除且可诊断性保留；F2/F3/F4 维持成立；回归全绿。
+
+## 逐条结论
+
+| 项 | 结论 | 证据 |
+|---|---|---|
+| F1 证据明文 secret | ✅ 彻底修复 | 4 条独立对抗用例全部无泄漏：batch.json 全文/递归字段、run.json、case 文件、2xx 响应体均未命中 raw/JSON 内层/JS 转义/去反斜杠/URL 编码/长值前 40 字符任一形态；`zz-t9-long`（280 字符）未截断泄漏 |
+| F1 可诊断性 | ✅ 保留 | `failedStep.command[0]` 仍是 `click`/`eval`；`failedStep.index=1`；error 保留 `Element not found…` / `Evaluation error…` 且 selector 位置显示 `***`；页面标题 `Auto E2E Fixture` 未被误抹（无过度脱敏） |
+| F2 超时收尾 | ✅ 成立 | t7 用例 wallMs=**1833**、totalMs=1830、durationMs=1462、evidenceMs=**365**、timedOut=true、`failure.png` **9849B**；t6 自测 f2-timeout 1946ms |
+| F3 coldStart | ✅ 成立 | `close` 后首跑 `coldStart=true`、batchMs=**4291**；紧随 `false`、batchMs=**170** |
+| F4 计时口径 | ✅ 成立 | `durationMs===batchMs`、`totalMs≥durationMs`、差额 3ms；run.json 含 totalMs/checksMs/evidenceMs；DESIGN §5.7 已与实现一致 |
+| 回归 | ✅ 全绿 | 红底图 exit=0、mismatch 99.4827% 判不通过；routes-smoke（含 t8 的对抗 secret 段）OK；run-selftest OK（durationMs=387 纯执行）；client-smoke OK；f2-timeout OK |
+
+## 残留观察（不构成失败，供二期参考）
+
+- `secretVariants()` 未覆盖 URL 编码形态（`encodeURIComponent`）。当前用例都没有把 secret 塞进 URL，实测未见泄漏；若二期加 URL 场景，建议把两种 URL 编码也并入变体集。
+- 强制 `--bail` 截断 stdout 时，理论上可能出现「secret 被截断成前缀」的形态；本轮 280 字符长值实测未截断，暂不成立。
+
+## 复现命令
+
+```powershell
+cd D:\work\dsh-auto-e2e
+node test/fixture/server.mjs          # 常驻 4517（当前 pid=39596）
+node test/t9-review.mjs               # 独立对抗：控制字符/语法错/超长/回显结果
+node test/t7-review.mjs               # F1–F4 + 红底图反证
+node test/routes-smoke.mjs; node test/run-selftest.mjs; node test/client-smoke.mjs; node test/f2-timeout.mjs
+```
+
+---
+
+# t11 性能冲刺：基线、优化与地板
+
+- 执行者：builder；2026-12-13 22:20–22:47；只改 `index.js`（执行/计时）与 `test/`，未改 `client.js`、DESIGN、FACTS。
+- 方法：固定用例 `homepage-smoke`（open + wait --text + eval + 3 项 check 含截图 diff），热态连跑 5 次（复测 7 次），冷启动 1 次；`test/t11-bench.mjs` 逐次记录 `wallMs/durationMs/batchMs/checksMs/totalMs` 并存 `test/t11-bench.json`；分段地板用 `test/probe-segments.mjs` 对原生 exe 拆开量。
+- 结论：热态单条 **wall P50 272ms（5 次）/ 277ms（7 次）**、duration/batch P50 255–261ms；比改动前 939ms 快 **3.4–3.5×**。距 250ms 目标还差约 10–27ms，已在本机可测地板附近（见下），未虚报达标。
+
+## 改动前的基线（`test/t11-bench.mjs homepage-smoke 5`）
+
+| 项 | P50 | P95 |
+|---|---|---|
+| wallMs（HTTP 调用到返回） | **939** | 1001 |
+| durationMs = batchMs（纯执行） | **325** | 348 |
+| checksMs（两次额外 CLI） | **619** | 640 |
+| totalMs | **926** | — |
+| 冷启动 | wall **5755**（batch 5065） | — |
+
+拆段：runCase 先跑 steps 的 CLI（~325ms），pass 后 network 与 screenshot **各起一次 CLI**（check 合计 ~619ms），两次进程往返吃掉了 2/3 的时间。
+
+## 逐项优化（假设 → 实测）
+
+| 优化 | 假设 | 实测 |
+|---|---|---|
+| ① checks 并入 steps 同一个 batch | 省两次 CLI spawn（~600ms） | 成立：`checksMerged:true`、`checksMs` 0–1ms；仍走 Node launcher 时 hot wall **939 → 398**（P50），纯执行 325 → 385（batch 变大但只跑一次） |
+| ② 跳过 Node launcher，直接 spawn 原生 exe | launcher 每次多一次 Node 进程（~130ms） | 成立：`execAgent` 命中 `bin/agent-browser-win32-x64.exe` 时直接 spawn，否则退回 `node <js>`；hot wall **398 → 272**（P50，5 次）/ **277**（P95 346，7 次），7 次复测 duration P50 **261**、total P50 **264** |
+| ③ 失败才截图（原有行为） | 现状已满足，pass 不写证据 | 确认：pass 时 `evidenceDir=null`、`screenshot=null`，无额外 IO |
+| ④ wait 改事件驱动 | 现用 CLI `wait --text`，已是最快路径 | 不采纳：DOM 轮询由 CLI 内部完成，没有更省 spawn 的接口 |
+| ⑤ 证据异步写盘 | 可省 1–3ms | 不采纳：证据只在失败路径写且需在返回前面板可见，收益小于复杂度 |
+
+## 分段地板（`test/probe-segments.mjs`，原生 exe，热态 5 次取 P50）
+
+| 段 | P50 | 说明 |
+|---|---|---|
+| spawn + eval（最小往返） | **140ms**（样本 251/242/140/103/92） | 一次原生进程启动 + 一次 daemon 往返 |
+| open（同页） | 155ms | 页面加载 +15ms 左右 |
+| open + wait --text | 168ms | wait 命中即可，开销很小 |
+| diff only | 180ms | 截图 diff 增量约 50ms |
+| eval + diff | 178ms | — |
+| full：open+wait+eval+eval+diff | **271ms**（样本 356/282/259/238/271） | 与 272ms 热态实测一致 |
+
+**本机地板：** 一次原生 CLI 往返 100–140ms（进程启动占大头，22.6MB 的 exe + daemon RPC 无法再省），页面加载 15–30ms，截图 diff ~50ms ⇒ 含截图用例的物理地板 ≈ **250–270ms**；无截图/极小页面（eval-only）可达 ~140ms。
+
+## 目标与倍数判定
+
+- 目标 hot 单条 ≤ 250ms：**未达标，实测 261–272ms（P50）/ 288–346ms（P95）**，距 250 约 10–20ms，已贴本机物理地板；再压只能砍功能（不做 diff / 不测页面），不算性能优化。
+- 相对 Playwright 单条 0.95–1.7s（同机、同页面级别）⇒ **3.5–6.3×**。
+- 相对本轮改动前 939ms ⇒ **3.45×**。
+- **对 Playwright 的 100× 物理不可达**：需 ~10ms/条，低于本机一次 CLI 进程启动（100–140ms）与一次截图 diff（~50ms），任何基于真实浏览器进程的方案都做不到；100× 只在「对比 LLM agent 循环」口径成立——LLM agent 单任务约 113s ⇒ 272ms 约 **415×**。
+- 口径分开写：`vs LLM agent loop ≈ 415×`、`vs Playwright 3.5–6.3×`、`vs 本插件旧实现 3.45×`。
+
+## 回归（改动后全部 exit 0）
+
+| 脚本 | 结果 |
+|---|---|
+| `client-smoke.mjs` | OK（面板契约未动） |
+| `routes-smoke.mjs` | OK；对抗 secret 段 cleared；run outcome=通过验证、durationMs=618 |
+| `run-selftest.mjs` | OK；homepage-smoke durationMs=709，c1/c2/c3 全 ok（detail：`match (mismatch 0%)`、`HTTP 200`） |
+| `verify-secret-keep.mjs` | OK；coldStart=true |
+| `t9-review.mjs` | OK；4 例 hits=[]、responseLeak=false |
+| `t7-review.mjs` | OK；红底图仍不通过（mismatch 99.4827%）、totalMs=898、run 记录字段集合未变 |
+
+脱敏不受影响：secret 只在 argv/error/stdoutRaw/证据里出现时被替换，合并 batch 后 checks 的 eval 脚本不含 secret（只有变量值，变量仍按原逻辑注入），t7/t9 对抗脚本覆盖了回显路径。
+
+## 复现
+
+```powershell
+cd D:\work\dsh-auto-e2e
+node test/fixture/server.mjs            # 常驻 4517
+node test/t11-bench.mjs homepage-smoke 7  # 热态 7 次 + 冷启动 1 次，写 test/t11-bench.json
+node test/probe-segments.mjs            # 分段地板
+node test/routes-smoke.mjs; node test/run-selftest.mjs; node test/client-smoke.mjs; node test/verify-secret-keep.mjs; node test/t9-review.mjs; node test/t7-review.mjs
+```
+
+---
+
+# t12 复审：证据 / 保真度 / 存储 / 性能（verifier 自跑，2026-12-13 23:0x）
+
+**结论：通过（附带 4 项非阻塞观察，见 F5–F8）。** 全部数字来自我自己复跑，不采用 builder 自测输出。
+
+## ① UI 五件套（test/t12-ui.mjs，OK）
+- 三 tab 变两 tab（用例/变量），无「详情」tab；行点击**就地展开**详情、再点收起。
+- 列表按 `createdAt` 倒序（homepage-smoke 21:30 在 homepage-missing-text 21:32 之后渲染）。
+- 变量页：`E2E_PASSWORD` 只出现 1 行（不再有重复的 vars/secrets 两段）；密码列是掩码 span，非密码列是 input。
+- 眼睛：点击后该行明文**恰好出现 1 次**（DOM 计数），console 0 行；`BASE_URL` 明文不受影响。
+- 新增/编辑/删除：`BASE_URL` 改写、`ZZ_UI_NEW` 新增、`ZZ_TEMP` 新增后删除，保存 payload 恰好 1 次 POST，且不含 `ZZ_TEMP`。
+- 脱敏：未 reveal 时 DOM 不含明文；保存成功后导出 textarea 含 `BASE_URL=`/`E2E_PASSWORD=`（设计如此，导出即明文）。
+- 注：UI 测试用自建最小 React 渲染桩，不是真实浏览器 DOM；真实 DOM 侧仍需人工 Ctrl+Shift+R 一瞥。
+
+## ② 存储 / 导出 / 注入（test/routes-smoke.mjs + test/t12-review.mjs，OK）
+- 唯一存储：`C:/Users/lo2/.dsh/dsh-auto-e2e/variables.json`；导出只回文本不落盘；项目树无 `.dsh-auto-e2e/.env`。
+- 变量即时生效（我的 t12-review 用真实 `wait --text` 验证）：新增 → 运行通过；清空保存 → 同一用例再跑**不通过**（占位符不再替换）。证明前面“注入成功”不是 vacuous pass —— 旧 routes-smoke 的 dom_text 注入断言本身是空转的（见 F6）。
+- 不通过时证据 `batch.json` + `failure.png` 落盘；通过时不产生证据。
+
+## ③ 性能复跑（test/t11-bench.mjs 5 hot + 1 cold；test/probe-segments.mjs）
+| 场景 | wall | durationMs | 备注 |
+|---|---|---|---|
+| 热跑 ×5 P50 | **264ms** | **249ms** | P95 278 / 264 |
+| 冷跑（close 后） | 5117ms | 5097ms | coldStart=true |
+| spawn+eval 分段 | 125ms | — | 下界 |
+| open / open+wait / diff only / eval+diff / full | 149 / 170 / 189 / 198 / 280ms | — | full≈CLI 全部段 |
+
+- 倍数：对 Playwright 单测（0.95–1.7s）≈ 3.6–6.4×；对真实 e2e wall（约 4–6s）≈ 15–23×；对 LLM agent（47–113s）≈ 180–430×。
+- **未达 100×（对脚本型 E2E）**，如实报告；对 LLM 驱动 agent 的 100× 量级成立。
+
+## ④ 回归（5 个现有脚本全绿）
+`client-smoke` OK；`routes-smoke` OK；`run-selftest` OK（homepage-smoke 597ms）；`verify-independent` OK（红底 99.48% 仍判不通过、timeout attempts=2、secretLeak=[]、热跑 326/266/281/278/223ms）；`verify-secret-keep` OK（证据无 marker、冷跑 10.3s）；`f2-timeout` OK。
+
+## ⑤ 差距 / 观察（非阻塞，建议排期）
+| # | 严重度 | 观察 |
+|---|---|---|
+| F5 | 中 | 声明 `dom_text` 检查但**没有对应 wait 步骤**时，evaluatePlannedChecks 静默返回 `ok:true`（"compiled into a batch wait --text step"，实际不存在该步骤）。UI 里看得到的断言可能空转通过。建议编译时校验 check.step 与 wait 步骤一一对应，对不上判「未执行」。 |
+| F6 | 低 | routes-smoke 原「t10 变量注入」断言即 F5 空转（eval 改 title + dom_text），不能证明注入；已用 t12-review 的真实 `wait --text` 补证。修 F5 后该旧断言会变成真断言并仍应通过。 |
+| F7 | 低 | 变量保存提示文案「已保存到 .env」与实际行为（存插件目录、不落盘）不符，误导用户；建议改为「已保存到本地变量库（导出可拷 .env）」。 |
+| F8 | 低 | 「100 倍」无法对脚本型 E2E 达标；UI 是自建渲染桩验证；真实 GUI 视觉仍未人工确认（本机 windows-mcp 缺失）。 |
+
+---
+
+# t14 复审：对当前字节背书（round 1，verifier 自跑）
+
+**本轮复审覆盖 sha256：**
+- `index.js` = `31DBDA4192782019B98D1596B0C509C4665862F5123912472147F03FAEA218DD`
+- `client.js` = `9186DC618FE3DD6F89789DCF8DB3E7E88DED81397FF2DC79DC4E09BB02D9948A`
+
+**结论：pass。** t13 的 F5/F7 修复成立；对上述 sha 的实现字节重新背书（t9/t12 旧 sha 作废）。
+
+## ① F5：dom_text 不再空转（test/t13-f5.mjs，独立构造，不复用 builder 用例）
+| 用例 | 结果 | check detail |
+|---|---|---|
+| dom_text 无对应 wait 步骤 | **不通过**，`checksPassed=false`，`blocked:true` | `blocked: dom_text "商品列表" has no matching \`wait --text\` step (check.step=n/a); add a wait step or drop this check` |
+| check.step=1 指向 wait --text | 通过，真执行 | `checked by \`wait --text\` step #1` |
+| check.step 缺省、按文本兜底 | 通过，真执行 | `checked by \`wait --text\` step #1` |
+| homepage-smoke | 通过，c1/c2/c3 全部执行 | c1 `checked by \`wait --text\` step #1`、c2 `HTTP 200`、c3 `match (mismatch 0%)` |
+
+（旧行为是缺 wait 时静默 `ok:true`；本轮实测已改为 blocked 且判不通过。）
+
+## ② F7：文案与真实存储一致
+- `client.js` 含「已保存到本地插件变量库」，旧「已保存到 .env」已删。
+- `test/t12-ui.mjs` 渲染真实 VarsTab 断言：保存后 DOM 出现新文案、旧文案不存在。
+
+## ③ 回归（全部 exit 0）
+| 命令 | 结果 |
+|---|---|
+| `node test/client-smoke.mjs` | OK |
+| `node test/routes-smoke.mjs` | OK（对抗 secret cleared；homepage-missing-text 8667ms 判不通过） |
+| `node test/run-selftest.mjs` | OK（c1–c3 全执行，654ms/685ms） |
+| `node test/verify-independent.mjs` | OK（红底 99.4827% 仍判不通过、timeout attempts=2、secretLeak=[]、热跑 348/264/323/315/277ms） |
+| `node test/verify-secret-keep.mjs` | OK（证据 0 marker、coldStart=true、冷跑 6361ms） |
+| `node test/t12-ui.mjs` | OK（含新文案断言） |
+| `node test/f2-timeout.mjs` | OK（timedOut=true、截图 9849B、evidenceMs=142） |
+| `node test/t13-f5.mjs` | OK（见 ①） |
+| `node test/t7-review.mjs` | 红底图 **exit=0 仍判不通过**（mismatch 99.4827%）、F2 截图 9849B、F3 冷热区分、F4 拆分一致 |
+
+## ④ 性能（当前字节，t11-bench 5 hot + 1 cold）
+| 场景 | wall | durationMs |
+|---|---|---|
+| 热跑 P50（5 次） | **332ms**（P95 383） | 317ms（P95 369） |
+| 冷跑 | 6064ms | 6042ms |
+
+- 较 t12 同口径 P50 264ms 偏高（本轮 316–383ms 区间），**仍未达 250ms 目标**（超 66–82ms，贴 CLI 启动地板 100–140ms）。
+- 倍数不变：vs Playwright 单测约 3–5×，vs 真实 e2e wall 15–20×，100× 仅 LLM agent 口径成立。不虚报。
+
+## ⑤ 仍存差距（不阻塞本轮）
+- 250ms 目标未达，原因是 CLI 每次进程启动成本；不再优化则如实对外称「热态百毫秒级」而非「<250ms」。
+- UI 视觉仍用渲染桩验证；真实 GUI 需用户 Ctrl+Shift+R 后肉眼确认（本机 windows-mcp 缺失）。
+- 冷启动 ~6s，对 Playwright 无优势。
+
+## ⑥ t16：变量「保存后消失」根因与修复
+
+- **根因 a（静默丢弃）**：旧 `POST /variables` 对非法 key 直接 `continue`，非法行（`api.url`、`E2E-USER`、带空格/中文）保存即消失且无提示。现改为**整单失败**：400 + 行号，如 `invalid variable key on row 4 ("api.url"): keys must start with a letter or _ … nothing was saved`，其余行仍留在屏幕上。
+- **根因 b（legacy 回显）**：旧 `loadVariables()` 把 workspace 的 `variables.json`/`secrets.json` 与本地 store 合并，而保存只写 store，于是 GET 回显的是旧值。现 store v2（`schemaVersion:2, activeEnv, envs`）存在即为**唯一权威**；旧 v1 平铺 `{vars}` 读到即迁移；legacy 仅在 store 不存在时一次性导入 `default`。
+- **环境维度**：每个 env 一套变量（`default/dev/test` + 自建）；面板环境下拉 + 新建/删除（`default` 禁删）；切换即 `setActive`；Run 取 `activeEnv`，用例可写 `"env": "dev"` 覆盖；`reveal` / `export-env` 均按 env。
+- 用户视角复现：变量页放一行 `API_URL` + 一行 `api.url` → 保存 → 出现「invalid variable key on row 4 ("api.url") … nothing was saved」，两行都还在；改合法后保存 →「已保存到环境「default」的本地变量库」；切到 dev 存同名 key，再切回 default 值不变。
+
+| 命令 | 结果 |
+|---|---|
+| `node test/repro-vars2.mjs` | OK：保存→GET 回读、非法 key 400 带行号、v1 迁移后 legacy 不再混入、env 隔离、run 注入 activeEnv |
+| `node test/routes-smoke.mjs` | OK：新增 t16 段（400 行号 / state 回读 / 新建删除 env / default 禁删） |
+| `node test/t12-ui.mjs` | OK：渲染真实 VarsTab——非法 key 保存后错误可见且行不丢，改好后保存成功 |
+| `node test/t13-f5.mjs` | OK（F5 行为未受影响） |
+
+## ⑦ t16：变量页五个 UI 症状修复（2026-12-14）
+
+症状（captain 实测）：①环境下拉空；②新建/删除环境无反应；③表格只有表头；④保存无回显；⑤输入丢焦点。
+
+根因与修复：
+| # | 根因 | 修复 |
+|---|---|---|
+| ① | 旧 host 的 `/variables` 不回 `envs`，前端 `setEnvs(fresh.envs ?? [])` 变空 | `setEnvs(Array.isArray(fresh.envs) && fresh.envs.length ? fresh.envs : ['default'])` 兜底 |
+| ② | Electron 里 `window.prompt` 返回空串，新建/删除都中止（删除还依赖 `env===null`） | 去掉 prompt，改 React 内联：`data-e2e-env-name` 输入 + `data-e2e-env-confirm/cancel`；删除二次确认 `data-e2e-env-delete-confirm/cancel`；default 禁删；环境名 `^[A-Za-z_][A-Za-z0-9_-]*$` 前端先校验 |
+| ③ | 变量数组为空时只渲染表头 | 空态行 `data-e2e-vars-empty`（“还没有变量。点「+ 新增变量」…”） |
+| ④ | 保存提示沿用旧说法，且保存后不重读 | 保存后 `await load()` 回读；提示在按钮下方渲染，`data-e2e-var-message`，成功文案“已保存到环境「default」的本地变量库” |
+| ⑤ | 行 `key={index}:${entry.key}`，每次 render 全表重建 → 焦点丢、逐字符输入只剩最后一个字符 | 行 key 固定 `entry.id`（crypto.randomUUID 带回退）；`data-e2e-var-row/key/value/eye` 全用 id |
+
+逻辑测试（渲染桩，**非真实 UI**）`test/t12-ui.mjs`：`setActive default`、密码行 1 行且默认 `••••••`、DOM/console 无明文、眼睛只解一行、新增/编辑/删除/保存一次提交、非法 key `broken` 保存后 400 可见且行不丢、保存成功后改文案、newRow 逐字符输入 `ZZ_UI_NEW` 焦点不丢 → **OK**。
+
+真实浏览器自测 `test/ui-real.mjs`（agent-browser 驱动真实 GUI）：已就绪，脚本覆盖“侧栏入口→变量 tab→环境下拉非空→创建环境→加行→逐字符输入检查 activeElement→保存→回读→切回 default 清理”，未登录时 exit 2 并打印登录步骤；**当前卡在 GUI 登录墙，未完成真实浏览器跑通**，未附截图。此项如实记为「未验证」，需宿主批准配对请求或提供 token 后执行。
+
+测试矩阵（本轮）：
+| 命令 | 结果 |
+|---|---|
+| `node test/client-smoke.mjs` | OK |
+| `node test/routes-smoke.mjs` | OK（6 路由 + 对抗 secret 打码 + 真实 agent-browser run 通过，含 merged checks） |
+| `node test/run-selftest.mjs` | OK |
+| `node test/verify-secret-keep.mjs` | OK |
+| `node test/t9-review.mjs` / `t7-review.mjs` | OK（红底仍判不通过；F2/F3/F4 行为未变） |
+| `node test/t12-ui.mjs` | OK（逻辑检查，非真实 UI） |
+
+
+### 测试确定性补丁（同日）
+- routes-smoke 曾因 agent-browser daemon 窗口被改为 1258x566（基线 1262x568）而 c3 100% mismatch；测试现先执行 `set viewport 1262 568` 固定再跑，重跑通过。
+- seven-script 最新一次结果：全部 exit=0（client-smoke 93ms / routes-smoke 1339ms / run-selftest 520ms / verify-secret-keep 6559ms / t9-review 1421ms / t7-review 10723ms / t12-ui 445ms）。sha256：index.js 8bef1633f6fc3c903b94e4559819bf5f12783c158ab9d5e48d083a8853e987ad、client.js 58a69c02c313f051211228eb1be4e590e72d4ee75a0ded1595948571f54c3bc0。
+

@@ -1,0 +1,5 @@
+# bundle patch for dsh-auto-e2e: inserts its plugin row into the profile roster.
+# install with: dsh plugin --profile desktop add link:<repo>/dsh-auto-e2e
+- insert:
+    - id: auto-e2e
+      name: '@local/dsh-auto-e2e'

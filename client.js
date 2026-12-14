@@ -1,0 +1,627 @@
+/**
+ * dsh-auto-e2e — browser half.
+ *
+ * One left-rail entry (`sidebar.panellist`) + the panel it opens (`main`), same
+ * PANEL_ID (FACTS.md §2d). Two tabs only: case list (createdAt desc, detail
+ * expands inline) and the one-table workspace variables page (t10). All data
+ * comes from the host over same-origin fetch (`api/auto-e2e/*`); this file keeps
+ * no state across reloads and never logs variable values.
+ */
+window.__ModuleLoader__.load({
+  id: '@local/dsh-auto-e2e',
+  factory: (require) => {
+    const React = require('react')
+    const h = React.createElement
+    const { useState, useEffect, useCallback } = React
+
+    const PANEL_ID = 'auto-e2e'
+    const PANEL_ORDER = 41
+    const API = 'api/auto-e2e'
+    const SECRET_RE = /(PASSWORD|SECRET|TOKEN)/i
+
+    const STATUS_META = {
+      '未运行': { color: '#8c8c8c', label: '未运行' },
+      '待验证': { color: '#faad14', label: '待验证' },
+      '通过验证': { color: '#52c41a', label: '通过验证' },
+      '不通过': { color: '#ff4d4f', label: '不通过' },
+    }
+
+    async function apiGet(path) {
+      const res = await fetch(`${API}/${path}`, { credentials: 'same-origin' })
+      const body = await res.json().catch(() => null)
+      if (!res.ok || (body && body.error)) throw new Error((body && body.error) || `HTTP ${res.status}`)
+      return body
+    }
+
+    async function apiPost(path, payload) {
+      const res = await fetch(`${API}/${path}`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload || {}),
+      })
+      const body = await res.json().catch(() => null)
+      if (!res.ok || (body && body.error)) throw new Error((body && body.error) || `HTTP ${res.status}`)
+      return body
+    }
+
+    function fmtDuration(ms) {
+      if (typeof ms !== 'number') return '—'
+      if (ms < 1000) return `${ms}ms`
+      return `${(ms / 1000).toFixed(2)}s`
+    }
+
+    function fmtAgo(iso) {
+      if (!iso) return ''
+      const then = new Date(iso).getTime()
+      if (!Number.isFinite(then)) return ''
+      const diff = Math.max(0, Date.now() - then)
+      const min = Math.floor(diff / 60000)
+      if (min < 1) return '刚刚'
+      if (min < 60) return `${min} 分钟前`
+      const hours = Math.floor(min / 60)
+      if (hours < 24) return `${hours} 小时前`
+      return `${Math.floor(hours / 24)} 天前`
+    }
+
+    const S = {
+      root: {
+        display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0,
+        fontFamily: 'var(--dsw-font-family)', color: 'var(--dsw-alias-label-primary)',
+        fontSize: 13, background: 'var(--dsw-alias-bg-base, transparent)',
+      },
+      header: { padding: '10px 12px 8px', borderBottom: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.22))' },
+      titleRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+      title: { margin: 0, fontSize: 14, fontWeight: 700 },
+      repo: { fontSize: 11, opacity: 0.55, marginTop: 2, wordBreak: 'break-all' },
+      tabs: { display: 'flex', gap: 6, padding: '8px 12px 0' },
+      tab: (active) => ({
+        border: 'none', background: active ? 'var(--dsw-alias-bg-l2, rgba(127,127,127,.16))' : 'transparent',
+        color: 'inherit', borderRadius: 6, padding: '4px 10px', cursor: 'pointer', fontSize: 12,
+        fontWeight: active ? 600 : 400, opacity: active ? 1 : 0.7,
+      }),
+      body: { flex: 1, minHeight: 0, overflow: 'auto', padding: '8px 12px 14px' },
+      row: (running, expanded) => ({
+        display: 'flex', gap: 8, alignItems: 'flex-start', padding: '8px 8px', borderRadius: 8,
+        border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.18))',
+        marginBottom: 8, cursor: 'pointer',
+        background: running ? 'rgba(22,119,255,.08)' : expanded ? 'rgba(127,127,127,.06)' : 'transparent',
+      }),
+      dot: (color) => ({ width: 8, height: 8, borderRadius: 4, background: color, marginTop: 5, flex: 'none' }),
+      rowMain: { flex: 1, minWidth: 0 },
+      name: { fontWeight: 600, wordBreak: 'break-word' },
+      meta: { marginTop: 2, fontSize: 11, opacity: 0.62, display: 'flex', gap: 8, flexWrap: 'wrap' },
+      runBtn: (disabled) => ({
+        flex: 'none', border: '1px solid rgba(22,119,255,.5)', color: '#1677ff', background: 'transparent',
+        borderRadius: 6, padding: '2px 9px', fontSize: 12, cursor: disabled ? 'progress' : 'pointer',
+        opacity: disabled ? 0.45 : 1,
+      }),
+      btn: { border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.4))', background: 'transparent', color: 'inherit', borderRadius: 6, padding: '3px 10px', fontSize: 12, cursor: 'pointer' },
+      // Native <select> dropdowns are rendered by the OS/Chromium popup, not by
+      // page CSS. In the dark theme the inherited light text landed on the
+      // default white popup (white-on-white). Force light scheme + explicit
+      // colors on the control and every option so the list is always readable.
+      select: {
+        border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.4))',
+        background: '#fff', color: '#111', colorScheme: 'light',
+        borderRadius: 6, padding: '3px 8px', fontSize: 12, cursor: 'pointer',
+      },
+      option: { background: '#fff', color: '#111' },
+      block: { marginBottom: 12 },
+      label: { fontSize: 11, opacity: 0.6, marginBottom: 3 },
+      pre: { margin: 0, padding: 8, borderRadius: 6, background: 'rgba(127,127,127,.10)', fontSize: 11.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 220, overflow: 'auto' },
+      tag: { fontSize: 10.5, padding: '1px 6px', borderRadius: 10, background: 'rgba(127,127,127,.16)' },
+      warn: { fontSize: 10.5, color: '#b8860b' },
+      err: { color: '#ff4d4f', fontSize: 12, marginBottom: 8 },
+      check: (ok) => ({ fontSize: 12, color: ok ? '#52c41a' : '#ff4d4f', marginBottom: 4 }),
+      inline: {
+        marginTop: 6, paddingTop: 8, borderTop: '1px dashed var(--dsw-alias-border-l1, rgba(127,127,127,.28))',
+        cursor: 'default', maxWidth: '100%',
+      },
+      table: { width: '100%', borderCollapse: 'collapse', fontSize: 12 },
+      th: { textAlign: 'left', fontSize: 11, opacity: 0.6, fontWeight: 500, padding: '2px 4px 6px' },
+      td: { padding: '2px 4px', verticalAlign: 'middle' },
+      keyInput: {
+        width: '100%', minWidth: 90, padding: '3px 8px', fontSize: 12, borderRadius: 6,
+        border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.35))', background: 'transparent',
+        color: 'inherit', fontFamily: 'ui-monospace, monospace',
+      },
+      valInput: {
+        width: '100%', padding: '3px 8px', fontSize: 12, borderRadius: 6,
+        border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.35))', background: 'transparent', color: 'inherit',
+      },
+      masked: { fontSize: 12, letterSpacing: 2, opacity: 0.8, padding: '3px 8px', display: 'block' },
+      iconBtn: (active) => ({
+        border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.35))', background: active ? 'rgba(22,119,255,.10)' : 'transparent',
+        color: 'inherit', borderRadius: 6, padding: '2px 7px', fontSize: 11.5, cursor: 'pointer', lineHeight: 1.4,
+      }),
+      actionBtn: {
+        border: 'none', background: 'transparent', color: '#ff4d4f', borderRadius: 6,
+        padding: '2px 6px', fontSize: 12, cursor: 'pointer',
+      },
+      envPath: { fontSize: 11, opacity: 0.55, marginTop: 2, wordBreak: 'break-all' },
+      hint: { fontSize: 11.5, opacity: 0.6, lineHeight: 1.7 },
+    }
+
+    function StatusDot({ status }) {
+      const meta = STATUS_META[status] || STATUS_META['未运行']
+      return h('span', { style: S.dot(meta.color), title: meta.label })
+    }
+
+    function DetailInline({ detail }) {
+      const c = detail.case
+      const run = detail.latestRun
+      return h('div', { style: S.inline, 'data-e2e-detail': c.id },
+        h('div', { style: S.block },
+          h('div', { style: S.label }, 'expect（人写的需求）'),
+          h('div', { style: S.pre }, c.expect || '—'),
+        ),
+        h('div', { style: S.block },
+          h('div', { style: S.label }, `steps（${(c.steps || []).length}）`),
+          h('div', { style: S.pre }, (c.steps || []).map((s, i) => `${i}. ${JSON.stringify(s)}`).join('\n')),
+        ),
+        h('div', { style: S.block },
+          h('div', { style: S.label }, `checks（${(c.checks || []).length}）`),
+          (c.checks || []).length === 0 ? h('div', { style: { opacity: 0.6 } }, '无') : h('div', null,
+            (c.checks || []).map((check) => {
+              const result = (run && run.checkResults || []).find((r) => r.id === check.id)
+              return h('div', { key: check.id, style: S.check(result ? result.ok : null) },
+                `${result ? (result.blocked ? '⛔' : (result.ok ? '✓' : '✗')) : '·'} ${check.id} [${check.kind}] `,
+                result ? result.detail : JSON.stringify(check.spec || {}),
+              )
+            }),
+          ),
+        ),
+        run ? h('div', { style: S.block },
+          h('div', { style: S.label }, '最近一次运行'),
+          h('div', { style: S.pre },
+            `runId     ${run.runId}\n` +
+            `outcome   ${run.outcome}    attempts ${run.attempts}    exit ${run.exitCode}    timeout ${run.timedOut}\n` +
+            `duration  ${run.durationMs}ms    total ${run.totalMs}ms    coldStart ${run.coldStart}\n` +
+            (run.failedStep ? `failed    step ${run.failedStep.index} ${JSON.stringify(run.failedStep.command || '')}\n          ${run.failedStep.error || ''}\n` : '') +
+            (run.screenshot ? `screenshot ${run.screenshot}\n` : '') +
+            (run.evidenceDir ? `evidence  ${run.evidenceDir}` : ''),
+          ),
+        ) : null,
+        h('div', { style: S.block },
+          h('div', { style: S.label }, `history（${(c.history || []).length}）`),
+          (c.history || []).length === 0 ? h('div', { style: { opacity: 0.6 } }, '从未运行') : h('div', null,
+            (c.history || []).map((entry) => h('div', { key: entry.runId, style: { fontSize: 11.5, marginBottom: 4, opacity: 0.8 } },
+              `${entry.at}  ${entry.status}  ${fmtDuration(entry.durationMs)}` +
+              (entry.failedStep != null ? `  step ${entry.failedStep}` : '') +
+              (entry.error ? `  ${entry.error}` : ''),
+            )),
+          ),
+        ),
+      )
+    }
+
+    function CaseRow({ item, expanded, detail, running, onToggle, onRun }) {
+      return h('div', { 'data-e2e-case-row': item.id },
+        h('div', {
+          style: S.row(running, expanded), role: 'button', 'data-e2e-case-toggle': item.id,
+          onClick: () => onToggle(item.id),
+          title: expanded ? '收起详情' : '展开详情',
+        },
+          h(StatusDot, { status: item.status }),
+          h('div', { style: S.rowMain },
+            h('div', { style: S.name }, `${expanded ? '▾ ' : '▸ '}${item.name}`),
+            h('div', { style: S.meta },
+              h('span', null, item.status),
+              h('span', null, '耗时 ', fmtDuration(item.lastDurationMs)),
+              item.lastRunAt ? h('span', null, fmtAgo(item.lastRunAt)) : null,
+              h('span', null, `${item.stepCount} 步 / ${item.checkCount} 检查`),
+              item.pendingRecompile ? h('span', { style: S.warn }, '待重编译') : null,
+              item.bugRefs && item.bugRefs.length ? h('span', { style: S.tag }, item.bugRefs.join(' · ')) : h('span', { style: S.warn }, '⚠ 未关联 bug'),
+            ),
+          ),
+          h('button', {
+            style: S.runBtn(running), disabled: running, 'data-e2e-run': item.id,
+            onClick: (event) => { event.stopPropagation(); onRun(item.id) },
+          }, running ? '跑…' : '▶ Run'),
+        ),
+        expanded
+          ? (detail
+            ? h(DetailInline, { detail })
+            : h('div', { style: S.hint }, '加载详情…'))
+          : null,
+      )
+    }
+
+    function CasesTab({ state, runningId, expandedId, details, onToggle, onRun }) {
+      if (!state) return h('div', { style: { opacity: 0.6 } }, '加载中…')
+      if (!state.cases || state.cases.length === 0) {
+        return h('div', { style: { opacity: 0.6, lineHeight: 1.7 } },
+          '还没有用例。在 ', h('code', null, state.casesDir), ' 放一个 .json 用例后刷新。')
+      }
+      return h('div', { 'data-e2e-case-list': '' },
+        state.cases.map((c) => h(CaseRow, {
+          key: c.id, item: c, expanded: expandedId === c.id, detail: details[c.id] || null,
+          running: runningId === c.id, onToggle, onRun,
+        })),
+      )
+    }
+
+    /**
+     * Per-environment variables (t16). One table for the selected env, a picker
+     * to switch, and 新建/删除 for the env list. Saving posts the whole table
+     * plus the env; an invalid key comes back as a 400 naming the row and every
+     * typed row is kept on screen (the "saved value disappears" bug).
+     * Secrets render `••••••` until the eye reveals that one cell (loopback only).
+     */
+    function VarsTab({ onSaved }) {
+      const [entries, setEntries] = useState(null)
+      const [revealed, setRevealed] = useState({})
+      const [storePath, setStorePath] = useState('')
+      const [envs, setEnvs] = useState([])
+      const [envName, setEnvName] = useState('')
+      const [message, setMessage] = useState(null)
+      const [exported, setExported] = useState(null)
+      const [error, setError] = useState(null)
+      const [saving, setSaving] = useState(false)
+      const [creatingEnv, setCreatingEnv] = useState(false)
+      const [confirmDelete, setConfirmDelete] = useState(false)
+      const [newEnvName, setNewEnvName] = useState('')
+      const rid = () => (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+        ? crypto.randomUUID()
+        : `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
+
+      const load = useCallback(async (which) => {
+        try {
+          const query = which ? `?env=${encodeURIComponent(which)}` : ''
+          const fresh = await apiGet(`variables${query}`)
+          // The picker must never render empty: a host that predates env
+          // support answers without `envs`, and the user still needs a table.
+          setEnvs(Array.isArray(fresh.envs) && fresh.envs.length > 0 ? fresh.envs : ['default'])
+          setEnvName(fresh.env || fresh.activeEnv || 'default')
+          setEntries((fresh.entries || []).map((entry) => ({
+            // Stable per-row id: the react key must NOT change while the user
+            // types a KEY (key={`${index}:${entry.key}`} remounted the row on
+            // every keystroke and stole focus).
+            id: rid(),
+            key: entry.key,
+            value: entry.secret ? '' : String(entry.value ?? ''),
+            secret: entry.secret === true,
+          })))
+          setStorePath(fresh.storePath || '')
+          setError(null)
+        } catch (e) { setError(String(e.message || e)) }
+      }, [])
+
+      useEffect(() => { load() }, [load])
+
+      if (error && !entries) return h('div', { style: S.err }, error)
+      if (!entries) return h('div', { style: { opacity: 0.6 } }, '加载中…')
+
+      const patch = (index, next) => setEntries((prev) => prev.map((entry, i) => (i === index ? { ...entry, ...next } : entry)))
+      const remove = (index) => setEntries((prev) => prev.filter((_, i) => i !== index))
+      const add = () => setEntries((prev) => [...prev, { id: rid(), key: '', value: '', secret: false }])
+
+      const switchEnv = (next) => {
+        setRevealed({})
+        setExported(null)
+        setMessage(null)
+        // Switch persists as activeEnv so Run uses the environment the user sees.
+        envAction({ action: 'setActive', env: next }, `已切换到环境 ${next}`)
+      }
+
+      const envAction = async (payload, okText) => {
+        setSaving(true)
+        try {
+          await apiPost('variables', payload)
+          setRevealed({})
+          setMessage(okText)
+          await load(payload.env || envName)
+          if (onSaved) onSaved()
+        } catch (e) { setError(String(e.message || e)) }
+        finally { setSaving(false) }
+      }
+
+      // window.prompt is disabled inside Electron/webviews (it returns ''), so
+      // the old "新建环境" button appeared dead. Create/delete use inline UI.
+      const submitCreateEnv = () => {
+        const name = newEnvName.trim()
+        if (!name) { setError('请输入环境名称'); return }
+        if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(name)) {
+          setError('环境名只能包含字母/数字/下划线/短横线，且以字母或下划线开头')
+          return
+        }
+        setNewEnvName('')
+        setCreatingEnv(false)
+        envAction({ action: 'createEnv', env: name }, `已创建环境 ${name}`)
+      }
+
+      const confirmDeleteEnv = () => {
+        const name = envName
+        setConfirmDelete(false)
+        if (name === 'default') return
+        envAction({ action: 'deleteEnv', env: name }, `已删除环境 ${name}`)
+      }
+
+      const toggleReveal = async (entry, index) => {
+        if (revealed[entry.key] !== undefined) {
+          setRevealed((prev) => { const next = { ...prev }; delete next[entry.key]; return next })
+          return
+        }
+        if (entry.value === '') {
+          try {
+            const body = await apiPost('reveal', { key: entry.key, env: envName })
+            patch(index, { value: String(body.value ?? '') })
+            setRevealed((prev) => ({ ...prev, [entry.key]: true }))
+          } catch (e) { setError(String(e.message || e)) }
+          return
+        }
+        setRevealed((prev) => ({ ...prev, [entry.key]: true }))
+      }
+
+      const save = async () => {
+        setSaving(true)
+        setMessage(null)
+        setError(null)
+        try {
+          const payload = entries
+            .filter((entry) => entry.key.trim() !== '')
+            .map((entry) => ({ key: entry.key.trim(), value: entry.value }))
+          await apiPost('variables', { entries: payload, env: envName })
+          setRevealed({})
+          setMessage(`已保存到环境「${envName}」的本地变量库（导出可拷 .env）`)
+          await load(envName)
+          if (onSaved) onSaved()
+        } catch (e) {
+          // Keep the typed rows on screen: the server names the bad row.
+          setError(String(e.message || e))
+        }
+        finally { setSaving(false) }
+      }
+
+      const exportEnv = async () => {
+        try {
+          const body = await apiPost('export-env', { env: envName })
+          setExported({ text: body.envText || '', filename: body.filename || '.env' })
+          setMessage(`已生成环境「${body.env || envName}」的 .env 文本（${body.keys} 个变量）。用「复制」或「下载」，不要放进 git 仓库。`)
+        } catch (e) { setError(String(e.message || e)) }
+      }
+
+      const copyEnv = async () => {
+        try {
+          await navigator.clipboard.writeText(exported.text)
+          setMessage('已复制到剪贴板')
+        } catch (e) { setError(`复制失败：${String(e.message || e)}`) }
+      }
+
+      const downloadEnv = () => {
+        const blob = new Blob([exported.text], { type: 'text/plain;charset=utf-8' })
+        const url = URL.createObjectURL(blob)
+        const link = document.createElement('a')
+        link.href = url
+        link.download = exported.filename
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        setTimeout(() => URL.revokeObjectURL(url), 1000)
+      }
+
+      const isSecret = (entry) => SECRET_RE.test(entry.key || '')
+      return h('div', { 'data-e2e-vars': '' },
+        error ? h('div', { style: S.err }, error) : null,
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, margin: '2px 0 8px', flexWrap: 'wrap' } },
+          h('span', { style: { ...S.hint, margin: 0 } }, '环境'),
+          h('select', {
+            style: S.select, value: envName, 'data-e2e-env-select': '',
+            onChange: (e) => switchEnv(e.target.value),
+          }, envs.map((name) => h('option', { key: name, value: name, style: S.option }, name))),
+          h('button', {
+            style: S.btn, disabled: saving, 'data-e2e-env-create': '',
+            onClick: () => { setCreatingEnv((v) => !v); setConfirmDelete(false); setNewEnvName('') },
+          }, '新建环境'),
+          h('button', {
+            style: S.btn, disabled: saving || envName === 'default', 'data-e2e-env-delete': '',
+            onClick: () => { setConfirmDelete((v) => !v); setCreatingEnv(false) },
+          }, '删除环境'),
+        ),
+        creatingEnv ? h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', margin: '0 0 8px' } },
+          h('input', {
+            style: S.keyInput, autoFocus: true, value: newEnvName, placeholder: '环境名，如 staging',
+            'data-e2e-env-name': '',
+            onChange: (e) => setNewEnvName(e.target.value),
+            onKeyDown: (e) => { if (e.key === 'Enter') submitCreateEnv() },
+          }),
+          h('button', { style: S.btn, onClick: submitCreateEnv, disabled: saving, 'data-e2e-env-confirm': '' }, '创建'),
+          h('button', { style: S.btn, onClick: () => { setCreatingEnv(false); setNewEnvName('') }, 'data-e2e-env-cancel': '' }, '取消'),
+        ) : null,
+        confirmDelete ? h('div', { style: { ...S.block, background: 'rgba(190,30,30,.08)' } },
+          h('div', { style: S.label }, `确定删除环境「${envName}」及其全部变量？`),
+          h('div', { style: { display: 'flex', gap: 6, marginTop: 6 } },
+            h('button', { style: S.btn, onClick: confirmDeleteEnv, disabled: saving, 'data-e2e-env-delete-confirm': '' }, '确认删除'),
+            h('button', { style: S.btn, onClick: () => setConfirmDelete(false), 'data-e2e-env-delete-cancel': '' }, '取消'),
+          ),
+        ) : null,
+        h('div', { style: S.hint }, '所有变量（含密码）只存在本机插件存储（不进项目、不进 git）；按环境隔离，运行用例注入当前环境（用例可写 env 指定），脚本里写 ${KEY}。'),
+        h('table', { style: S.table, 'data-e2e-vars-table': '' },
+          h('thead', null, h('tr', null,
+            h('th', { style: S.th }, 'KEY'),
+            h('th', { style: S.th }, 'VALUE'),
+            h('th', { style: { ...S.th, width: 96 } }, '操作'),
+          )),
+          h('tbody', null, entries.length === 0
+            ? h('tr', null, h('td', { colSpan: 3, style: { ...S.td, opacity: 0.6 }, 'data-e2e-vars-empty': '' },
+              '这个环境还没有变量，点下面「+ 新增变量」。'))
+            : entries.map((entry, index) => {
+            const secret = isSecret(entry)
+            const shown = revealed[entry.key] !== undefined
+            return h('tr', { key: entry.id, 'data-e2e-var-row': entry.id },
+              h('td', { style: S.td },
+                h('input', {
+                  style: S.keyInput, value: entry.key, placeholder: 'KEY',
+                  'data-e2e-var-key': entry.id,
+                  onChange: (e) => patch(index, { key: e.target.value }),
+                }),
+              ),
+              h('td', { style: S.td },
+                secret && !shown
+                  ? h('span', { style: S.masked }, '••••••')
+                  : h('input', {
+                    style: S.valInput, value: entry.value,
+                    type: secret ? 'text' : 'text',
+                    placeholder: secret ? '留空则保留原值' : 'VALUE',
+                    'data-e2e-var-value': entry.id,
+                    onChange: (e) => patch(index, { value: e.target.value }),
+                  }),
+              ),
+              h('td', { style: S.td },
+                h('div', { style: { display: 'flex', gap: 4, justifyContent: 'flex-end' } },
+                  secret
+                    ? h('button', {
+                      style: S.iconBtn(shown), title: shown ? '隐藏（掩码）' : '显示明文（仅本机）',
+                      'data-e2e-var-eye': entry.id,
+                      onClick: () => toggleReveal(entry, index),
+                    }, shown ? '🙈 隐藏' : '👁 显示')
+                    : null,
+                  h('button', {
+                    style: S.actionBtn, title: '删除这一行', 'data-e2e-var-remove': entry.key,
+                    onClick: () => remove(index),
+                  }, '删除'),
+                ),
+              ),
+            )
+          })),
+        ),
+        h('div', { style: { display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' } },
+          h('button', { style: S.btn, onClick: add, 'data-e2e-var-add': '' }, '+ 新增变量'),
+          h('button', { style: S.btn, onClick: save, disabled: saving, 'data-e2e-var-save': '' }, saving ? '保存中…' : '保存'),
+          h('button', { style: S.btn, onClick: exportEnv }, '导出 .env'),
+        ),
+        message ? h('div', { style: { fontSize: 11.5, opacity: 0.85, marginTop: 8, color: '#2e7d32' }, 'data-e2e-var-message': '' }, message) : null,
+        storePath ? h('div', { style: S.envPath }, `本地存储：${storePath}（不进项目、不进 git）`) : null,
+        exported ? h('div', { style: S.block },
+          h('div', { style: S.label }, '导出的 .env 文本（明文，请手动保存到本机安全位置）'),
+          h('textarea', {
+            readOnly: true, value: exported.text, rows: 6, spellCheck: false,
+            style: { ...S.pre, width: '100%', boxSizing: 'border-box', fontFamily: 'ui-monospace, monospace' },
+          }),
+          h('div', { style: { display: 'flex', gap: 8, marginTop: 6 } },
+            h('button', { style: S.btn, onClick: copyEnv }, '复制'),
+            h('button', { style: S.btn, onClick: downloadEnv }, '下载 .env'),
+            h('button', { style: S.btn, onClick: () => setExported(null) }, '收起'),
+          ),
+        ) : null,
+        null,
+      )
+    }
+
+    function Panel() {
+      const [tab, setTab] = useState('cases')
+      const [state, setState] = useState(null)
+      const [details, setDetails] = useState({})
+      const [expandedId, setExpandedId] = useState(null)
+      const [runningId, setRunningId] = useState(null)
+      const [error, setError] = useState(null)
+
+      const refresh = useCallback(async () => {
+        try { setState(await apiGet('state')); setError(null) }
+        catch (e) { setError(String(e.message || e)) }
+      }, [])
+
+      useEffect(() => { refresh() }, [refresh])
+
+      const loadDetail = useCallback(async (id) => {
+        try {
+          const body = await apiGet(`case?id=${encodeURIComponent(id)}`)
+          setDetails((prev) => ({ ...prev, [id]: body }))
+        } catch (e) { setError(String(e.message || e)) }
+      }, [])
+
+      const toggleCase = useCallback((id) => {
+        setExpandedId((prev) => {
+          if (prev === id) return null
+          return id
+        })
+      }, [])
+
+      // Lazy detail fetch when a row expands (and no cached copy yet).
+      useEffect(() => {
+        if (expandedId && details[expandedId] === undefined) loadDetail(expandedId)
+      }, [expandedId, details, loadDetail])
+
+      const run = useCallback(async (id) => {
+        setRunningId(id)
+        setError(null)
+        try {
+          const result = await apiPost('run', { id })
+          await refresh()
+          if (result && result.case) {
+            setDetails((prev) => {
+              const existing = prev[id]
+              if (!existing) return prev
+              return { ...prev, [id]: { ...existing, case: { ...existing.case, ...result.case }, latestRun: result.run } }
+            })
+          }
+        } catch (e) {
+          setError(String(e.message || e))
+        } finally {
+          setRunningId(null)
+        }
+      }, [refresh])
+
+      return h('div', { 'data-dsh-auto-e2e-view': '', style: S.root },
+        h('div', { style: S.header },
+          h('div', { style: S.titleRow },
+            h('h2', { style: S.title }, `E2E 用例${state ? ` (${state.cases.length})` : ''}`),
+            h('button', {
+              style: { ...S.btn, opacity: 0.45, cursor: 'not-allowed' },
+              disabled: true, title: 'Run All 属二期（DESIGN §6.3）',
+            }, 'Run All ▷'),
+          ),
+          h('div', { style: S.repo }, state ? state.repoRoot : ''),
+        ),
+        h('div', { style: S.tabs },
+          ['cases', 'vars'].map((key) => h('button', {
+            key, style: S.tab(tab === key), onClick: () => setTab(key),
+            'data-e2e-tab': key, 'data-e2e-tab-active': tab === key ? '' : undefined,
+          }, key === 'cases' ? '用例' : '变量')),
+        ),
+        h('div', { style: S.body },
+          error ? h('div', { style: S.err }, error) : null,
+          tab === 'cases' ? h(CasesTab, {
+            state, runningId, expandedId, details, onToggle: toggleCase, onRun: run,
+          }) : null,
+          tab === 'vars' ? h(VarsTab, { onSaved: refresh }) : null,
+        ),
+      )
+    }
+
+    function Icon({ size }) {
+      return h('svg', {
+        'data-dsh-panel-entry': PANEL_ID,
+        viewBox: '0 0 16 16', width: size, height: size, fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+      },
+        h('circle', { cx: 7, cy: 7, r: 4.2 }),
+        h('path', { d: 'M10.2 10.2 14 14' }),
+        h('path', { d: 'M5.2 7.1 6.6 8.5 9 5.7' }),
+      )
+    }
+
+    const inject = ['slots']
+
+    function apply(ctx) {
+      const disposers = []
+      try {
+        disposers.push(
+          ctx.slots.inject('sidebar.panellist', () =>
+            ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: PANEL_ORDER, label: () => 'Auto E2E' }, Icon),
+          ),
+        )
+        disposers.push(
+          ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID }, Panel)),
+        )
+      } catch (error) {
+        console.warn('[auto-e2e] panel registration failed:', error)
+      }
+      ctx.effect(() => () => { for (const dispose of disposers.splice(0)) dispose() }, 'auto-e2e: ui mounts')
+    }
+
+    return { apply, inject }
+  },
+})

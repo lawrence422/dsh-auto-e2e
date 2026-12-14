@@ -1,0 +1,102 @@
+{
+  "case": "homepage-smoke",
+  "rows": [
+    {
+      "trigger": "bench-warmup",
+      "outcome": "通过验证",
+      "coldStart": true,
+      "wallMs": 700,
+      "durationMs": 670,
+      "batchMs": 670,
+      "checksMs": 1,
+      "evidenceMs": 0,
+      "totalMs": 676
+    },
+    {
+      "trigger": "bench-hot",
+      "outcome": "通过验证",
+      "coldStart": false,
+      "wallMs": 335,
+      "durationMs": 318,
+      "batchMs": 318,
+      "checksMs": 0,
+      "evidenceMs": 0,
+      "totalMs": 324
+    },
+    {
+      "trigger": "bench-hot",
+      "outcome": "通过验证",
+      "coldStart": false,
+      "wallMs": 322,
+      "durationMs": 300,
+      "batchMs": 300,
+      "checksMs": 0,
+      "evidenceMs": 0,
+      "totalMs": 305
+    },
+    {
+      "trigger": "bench-hot",
+      "outcome": "通过验证",
+      "coldStart": false,
+      "wallMs": 332,
+      "durationMs": 317,
+      "batchMs": 317,
+      "checksMs": 1,
+      "evidenceMs": 0,
+      "totalMs": 320
+    },
+    {
+      "trigger": "bench-hot",
+      "outcome": "通过验证",
+      "coldStart": false,
+      "wallMs": 316,
+      "durationMs": 295,
+      "batchMs": 295,
+      "checksMs": 0,
+      "evidenceMs": 0,
+      "totalMs": 300
+    },
+    {
+      "trigger": "bench-hot",
+      "outcome": "通过验证",
+      "coldStart": false,
+      "wallMs": 383,
+      "durationMs": 369,
+      "batchMs": 369,
+      "checksMs": 0,
+      "evidenceMs": 0,
+      "totalMs": 373
+    },
+    {
+      "trigger": "bench-cold",
+      "outcome": "通过验证",
+      "coldStart": true,
+      "wallMs": 6064,
+      "durationMs": 6042,
+      "batchMs": 6042,
+      "checksMs": 0,
+      "evidenceMs": 0,
+      "totalMs": 6047
+    }
+  ],
+  "hot": {
+    "n": 5,
+    "wallP50": 332,
+    "wallP95": 383,
+    "durationP50": 317,
+    "durationP95": 369,
+    "batchP50": 317,
+    "batchP95": 369,
+    "checksP50": 0,
+    "checksP95": 1,
+    "totalP50": 320,
+    "totalP95": 373
+  },
+  "cold": {
+    "wallMs": 6064,
+    "durationMs": 6042,
+    "batchMs": 6042,
+    "totalMs": 6047,
+    "coldStart": true
+  }
+}
