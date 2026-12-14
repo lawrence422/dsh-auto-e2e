@@ -73,6 +73,11 @@ window.__ModuleLoader__.load({
       header: { padding: '10px 12px 8px', borderBottom: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.22))' },
       titleRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
       title: { margin: 0, fontSize: 14, fontWeight: 700 },
+      titleInput: {
+        flex: 1, minWidth: 90, margin: 0, fontSize: 14, fontWeight: 700, padding: '2px 6px',
+        borderRadius: 6, border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.45))',
+        background: 'transparent', color: 'inherit',
+      },
       repo: { fontSize: 11, opacity: 0.55, marginTop: 2, wordBreak: 'break-all' },
       tabs: { display: 'flex', gap: 6, padding: '8px 12px 0' },
       tab: (active) => ({
@@ -249,12 +254,12 @@ window.__ModuleLoader__.load({
      * typed row is kept on screen (the "saved value disappears" bug).
      * Secrets render `••••••` until the eye reveals that one cell (loopback only).
      */
-    function VarsTab({ onSaved }) {
+    function VarsTab({ onSaved, env: envProp }) {
       const [entries, setEntries] = useState(null)
       const [revealed, setRevealed] = useState({})
       const [storePath, setStorePath] = useState('')
       const [envs, setEnvs] = useState([])
-      const [envName, setEnvName] = useState('')
+      const [envName, setEnvName] = useState(envProp || '')
       const [message, setMessage] = useState(null)
       const [exported, setExported] = useState(null)
       const [error, setError] = useState(null)
@@ -288,7 +293,9 @@ window.__ModuleLoader__.load({
         } catch (e) { setError(String(e.message || e)) }
       }, [])
 
-      useEffect(() => { load() }, [load])
+      // The env picker lives in the panel header (global, affects Run/Run All).
+      // It persists activeEnv on the host, and the parent passes the new env down.
+      useEffect(() => { load(envProp || undefined) }, [load, envProp])
 
       if (error && !entries) return h('div', { style: S.err }, error)
       if (!entries) return h('div', { style: { opacity: 0.6 } }, '加载中…')
@@ -296,14 +303,6 @@ window.__ModuleLoader__.load({
       const patch = (index, next) => setEntries((prev) => prev.map((entry, i) => (i === index ? { ...entry, ...next } : entry)))
       const remove = (index) => setEntries((prev) => prev.filter((_, i) => i !== index))
       const add = () => setEntries((prev) => [...prev, { id: rid(), key: '', value: '', secret: false }])
-
-      const switchEnv = (next) => {
-        setRevealed({})
-        setExported(null)
-        setMessage(null)
-        // Switch persists as activeEnv so Run uses the environment the user sees.
-        envAction({ action: 'setActive', env: next }, `已切换到环境 ${next}`)
-      }
 
       const envAction = async (payload, okText) => {
         setSaving(true)
@@ -358,10 +357,11 @@ window.__ModuleLoader__.load({
         setSaving(true)
         setMessage(null)
         setError(null)
+        const kept = entries
+          .map((entry, index) => ({ entry, visibleRow: index + 1 }))
+          .filter(({ entry }) => entry.key.trim() !== '')
         try {
-          const payload = entries
-            .filter((entry) => entry.key.trim() !== '')
-            .map((entry) => ({ key: entry.key.trim(), value: entry.value }))
+          const payload = kept.map(({ entry }) => ({ key: entry.key.trim(), value: entry.value }))
           await apiPost('variables', { entries: payload, env: envName })
           setRevealed({})
           setMessage(`已保存到环境「${envName}」的本地变量库（导出可拷 .env）`)
@@ -369,7 +369,13 @@ window.__ModuleLoader__.load({
           if (onSaved) onSaved()
         } catch (e) {
           // Keep the typed rows on screen: the server names the bad row.
-          setError(String(e.message || e))
+          // Blank KEY rows are not submitted, so translate the server's
+          // submitted-row number back to the row the user sees in the table.
+          const message = String(e.message || e).replace(/\brow (\d+)\b/g, (whole, n) => {
+            const hit = kept[Number(n) - 1]
+            return hit ? `row ${hit.visibleRow}` : whole
+          })
+          setError(message)
         }
         finally { setSaving(false) }
       }
@@ -405,11 +411,7 @@ window.__ModuleLoader__.load({
       return h('div', { 'data-e2e-vars': '' },
         error ? h('div', { style: S.err }, error) : null,
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, margin: '2px 0 8px', flexWrap: 'wrap' } },
-          h('span', { style: { ...S.hint, margin: 0 } }, '环境'),
-          h('select', {
-            style: S.select, value: envName, 'data-e2e-env-select': '',
-            onChange: (e) => switchEnv(e.target.value),
-          }, envs.map((name) => h('option', { key: name, value: name, style: S.option }, name))),
+          h('span', { style: { ...S.hint, margin: 0 } }, `当前环境：${envName}`),
           h('button', {
             style: S.btn, disabled: saving, 'data-e2e-env-create': '',
             onClick: () => { setCreatingEnv((v) => !v); setConfirmDelete(false); setNewEnvName('') },
@@ -516,6 +518,15 @@ window.__ModuleLoader__.load({
       const [expandedId, setExpandedId] = useState(null)
       const [runningId, setRunningId] = useState(null)
       const [error, setError] = useState(null)
+      const [titleEditing, setTitleEditing] = useState(false)
+      const [titleDraft, setTitleDraft] = useState('')
+      const [savingTitle, setSavingTitle] = useState(false)
+      const [projectEditing, setProjectEditing] = useState(false)
+      const [projectDraft, setProjectDraft] = useState('')
+      const [savingProject, setSavingProject] = useState(false)
+      const [switchingEnv, setSwitchingEnv] = useState(false)
+      const [runningAll, setRunningAll] = useState(false)
+      const [runAllMessage, setRunAllMessage] = useState(null)
 
       const refresh = useCallback(async () => {
         try { setState(await apiGet('state')); setError(null) }
@@ -563,29 +574,167 @@ window.__ModuleLoader__.load({
         }
       }, [refresh])
 
+      // Run All: rerun every case in list order (host serializes them and stops
+      // once the failure ratio exceeds 30%, asking the user to review first).
+      const runAll = useCallback(async () => {
+        setRunningAll(true)
+        setError(null)
+        setRunAllMessage(null)
+        try {
+          const result = await apiPost('run-all', {})
+          await refresh()
+          const parts = [`已重跑 ${result.executed}/${result.total} 条：通过 ${result.passed}，失败 ${result.failed}`]
+          if (result.stoppedEarly) {
+            parts.push(`失败率 ${Math.round((Number(result.failureRate) || 0) * 100)}% 超过 30%，已提前停止——请先确认失败的用例，再决定是否继续重跑`)
+          }
+          setRunAllMessage(parts.join('；'))
+        } catch (e) {
+          setError(String(e.message || e))
+        } finally {
+          setRunningAll(false)
+        }
+      }, [refresh])
+
+      const saveTitle = async () => {
+        setSavingTitle(true)
+        setError(null)
+        try {
+          await apiPost('settings', { title: titleDraft.trim() })
+          setTitleEditing(false)
+          await refresh()
+        } catch (e) { setError(String(e.message || e)) }
+        finally { setSavingTitle(false) }
+      }
+
+      const saveProject = async () => {
+        const next = projectDraft.trim()
+        if (!next) { setError('请输入项目路径'); return }
+        setSavingProject(true)
+        setError(null)
+        try {
+          await apiPost('settings', { repoRoot: next })
+          setProjectEditing(false)
+          setDetails({})
+          setExpandedId(null)
+          setRunAllMessage(null)
+          await refresh()
+        } catch (e) { setError(String(e.message || e)) }
+        finally { setSavingProject(false) }
+      }
+
+      const switchEnv = useCallback(async (next) => {
+        if (!next) return
+        setSwitchingEnv(true)
+        setError(null)
+        try {
+          await apiPost('variables', { action: 'setActive', env: next })
+          await refresh()
+        } catch (e) { setError(String(e.message || e)) }
+        finally { setSwitchingEnv(false) }
+      }, [refresh])
+
+      const varsInfo = (state && state.variables) || {}
+      const envs = Array.isArray(varsInfo.envs) && varsInfo.envs.length > 0 ? varsInfo.envs : ['default']
+      const activeEnv = varsInfo.env || varsInfo.activeEnv || 'default'
+      const customTitle = state && typeof state.title === 'string' ? state.title : ''
+      const titleText = customTitle || 'E2E 用例'
+      const count = state && Array.isArray(state.cases) ? state.cases.length : 0
+
       return h('div', { 'data-dsh-auto-e2e-view': '', style: S.root },
         h('div', { style: S.header },
           h('div', { style: S.titleRow },
-            h('h2', { style: S.title }, `E2E 用例${state ? ` (${state.cases.length})` : ''}`),
-            h('button', {
-              style: { ...S.btn, opacity: 0.45, cursor: 'not-allowed' },
-              disabled: true, title: 'Run All 属二期（DESIGN §6.3）',
-            }, 'Run All ▷'),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 0 } },
+              titleEditing
+                ? [
+                  h('input', {
+                    key: 'title-input', style: S.titleInput, value: titleDraft, autoFocus: true,
+                    'data-e2e-title-input': '', placeholder: 'E2E 用例（留空=恢复默认）',
+                    onChange: (e) => setTitleDraft(e.target.value),
+                    onKeyDown: (e) => {
+                      if (e.key === 'Enter') saveTitle()
+                      if (e.key === 'Escape') { setTitleEditing(false); setTitleDraft('') }
+                    },
+                  }),
+                  h('button', { key: 'title-save', style: S.btn, disabled: savingTitle, 'data-e2e-title-save': '', onClick: saveTitle }, '保存'),
+                  h('button', { key: 'title-cancel', style: S.btn, 'data-e2e-title-cancel': '', onClick: () => { setTitleEditing(false); setTitleDraft('') } }, '取消'),
+                ]
+                : [
+                  h('h2', { key: 'title', style: S.title, 'data-e2e-title': '' }, `${titleText}${state ? ` (${count})` : ''}`),
+                  h('button', {
+                    key: 'title-edit', style: S.iconBtn(false), title: '给面板改名', 'data-e2e-title-edit': '',
+                    onClick: () => { setTitleDraft(customTitle); setTitleEditing(true) },
+                  }, '✎'),
+                ],
+            ),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flex: 'none' } },
+              h('span', { style: { ...S.hint, margin: 0 } }, '环境变量'),
+              h('select', {
+                style: S.select, value: activeEnv, 'data-e2e-env-select': '',
+                disabled: switchingEnv || !state,
+                onChange: (e) => switchEnv(e.target.value),
+              }, envs.map((name) => h('option', { key: name, value: name, style: S.option }, name))),
+            ),
           ),
-          h('div', { style: S.repo }, state ? state.repoRoot : ''),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, flexWrap: 'wrap' } },
+            h('span', { style: { ...S.hint, margin: 0 } }, '项目位置：'),
+            projectEditing
+              ? [
+                h('input', {
+                  key: 'proj-input', style: { ...S.keyInput, flex: 1, minWidth: 140 }, value: projectDraft, autoFocus: true,
+                  'data-e2e-project-input': '', placeholder: '例如 D:\\work\\my-project',
+                  onChange: (e) => setProjectDraft(e.target.value),
+                  onKeyDown: (e) => {
+                    if (e.key === 'Enter') saveProject()
+                    if (e.key === 'Escape') { setProjectEditing(false); setProjectDraft('') }
+                  },
+                }),
+                h('button', { key: 'proj-save', style: S.btn, disabled: savingProject, 'data-e2e-project-save': '', onClick: saveProject }, '保存'),
+                h('button', { key: 'proj-cancel', style: S.btn, 'data-e2e-project-cancel': '', onClick: () => { setProjectEditing(false); setProjectDraft('') } }, '取消'),
+              ]
+              : [
+                h('span', { key: 'proj-path', style: { ...S.repo, marginTop: 0 }, 'data-e2e-project-path': '' }, state ? state.repoRoot : ''),
+                h('button', {
+                  key: 'proj-edit', style: S.btn, title: '切换项目（用例/基线读自该项目的 .dsh-auto-e2e/）',
+                  'data-e2e-project-edit': '',
+                  onClick: () => { setProjectDraft(state ? state.repoRoot : ''); setProjectEditing(true) },
+                }, '切换项目'),
+              ],
+          ),
         ),
         h('div', { style: S.tabs },
           ['cases', 'vars'].map((key) => h('button', {
             key, style: S.tab(tab === key), onClick: () => setTab(key),
             'data-e2e-tab': key, 'data-e2e-tab-active': tab === key ? '' : undefined,
-          }, key === 'cases' ? '用例' : '变量')),
+          }, key === 'cases' ? '用例' : '环境变量')),
         ),
         h('div', { style: S.body },
           error ? h('div', { style: S.err }, error) : null,
-          tab === 'cases' ? h(CasesTab, {
-            state, runningId, expandedId, details, onToggle: toggleCase, onRun: run,
-          }) : null,
-          tab === 'vars' ? h(VarsTab, { onSaved: refresh }) : null,
+          // t22: the Run All bar sits outside both views (below the tabs, above
+          // cases-view/vars-view) so it stays visible and right-aligned on either tab.
+          h('div', {
+            style: { display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' },
+            'data-e2e-run-all-bar': '',
+          },
+            runAllMessage
+              ? h('span', { style: { fontSize: 11.5, opacity: 0.75, marginRight: 'auto', lineHeight: 1.6 }, 'data-e2e-run-all-message': '' }, runAllMessage)
+              : null,
+            h('button', {
+              style: S.runBtn(runningAll || !state || count === 0),
+              disabled: runningAll || !state || count === 0 || runningId !== null,
+              'data-e2e-run-all': '', title: '按列表顺序重跑全部用例（失败率超过 30% 会停下询问）',
+              onClick: runAll,
+            }, runningAll ? 'Run All 中…' : 'Run All ▷'),
+          ),
+          // Both tab panes stay mounted and toggle with display:none so an
+          // unsaved variable draft and its error survive a tab switch.
+          h('div', { key: 'cases-view', style: tab === 'cases' ? undefined : { display: 'none' } },
+            h(CasesTab, {
+              state, runningId, expandedId, details, onToggle: toggleCase, onRun: run,
+            }),
+          ),
+          h('div', { key: 'vars-view', style: tab === 'vars' ? undefined : { display: 'none' } },
+            h(VarsTab, { onSaved: refresh, env: activeEnv }),
+          ),
         ),
       )
     }

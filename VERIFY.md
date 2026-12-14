@@ -378,3 +378,89 @@ node test/routes-smoke.mjs; node test/run-selftest.mjs; node test/client-smoke.m
 - routes-smoke 曾因 agent-browser daemon 窗口被改为 1258x566（基线 1262x568）而 c3 100% mismatch；测试现先执行 `set viewport 1262 568` 固定再跑，重跑通过。
 - seven-script 最新一次结果：全部 exit=0（client-smoke 93ms / routes-smoke 1339ms / run-selftest 520ms / verify-secret-keep 6559ms / t9-review 1421ms / t7-review 10723ms / t12-ui 445ms）。sha256：index.js 8bef1633f6fc3c903b94e4559819bf5f12783c158ab9d5e48d083a8853e987ad、client.js 58a69c02c313f051211228eb1be4e590e72d4ee75a0ded1595948571f54c3bc0。
 
+## ⑧ t17 复审：t16 变量保存/导出/环境维度（2026-12-15 00:2x，verifier）
+
+**结论：needs_revision（1 项必修 F1 + 1 项低危 F2）。**
+
+覆盖字节 sha256：`index.js` = `8bef1633f6fc3c903b94e4559819bf5f12783c158ab9d5e48d083a8853e987ad`（42741B）；`client.js` = `91c5f44026c2d0146678983f62266d702a3627ae4780bc993092cbbd5151a8bb`（30274B）。与 builder 结单提的一致。
+
+发布状态：GitHub 仓库 `lawrence422/dsh-auto-e2e` main 分支 HEAD `977bac3`（SHA-256 object format，本地 `git init --object-format=sha256` 后推送）。
+
+### ① 真实桌面 UI 证据（操作者：captain 对 DSH 桌面窗口真实点按/键盘输入+截图；复核者：verifier 逐张读图核对）
+
+| 项 | 证据文件（D:\work\.tmp\） | 画面要点（verifier 读图确认） |
+|---|---|---|
+| 用例列表 | win2.png | 两条用例按创建时间倒序显示，Run 按钮可见 |
+| 空态 | win3.png / win6.png | 环境 ttt2 / 新建的 ui-verify 显示「这个环境还没有变量，点下面 [+ 新增变量]」 |
+| 新建环境 | win4.png / win6.png | 点「新建环境」出内联输入框→输入 ui-verify→提示「已创建环境 ui-verify」，下拉切到 ui-verify |
+| 丢焦点 | win8.png | 新增变量行后 KEY 框内为完整 `UI_SMOKE_KEY`、蓝色焦点框仍在 |
+| 保存回显 | win9.png | VALUE=hello，提示「已保存到环境「ui-verify」的本地变量库（导出可拷 .env）」，值回显 |
+| 删环境 | win10.png / win11.png | 红色内联确认条→确认后「已删除环境 ui-verify」、下拉切回 default、default 变量（BASE_URL / E2E_PASSWORD 打码 / E2E_USER）可见 |
+| 颜色修复 | r2.png | Ctrl+R 重载 webview 后下拉弹出层白底黑字：default 蓝底高亮、test、ttt2 可读 |
+
+证据文件 win2–win11 共 10 张 mtime 2026-12-15 00:06:38–00:09:37，r2.png mtime 00:12:09；未做系统级重启（用户有其他会话在跑），仅 webview 重载。
+
+颜色修复审阅：仓库仅一个提交 `977bac3`，无法出历史 diff；按当前字节审阅，颜色修复仅落在 `client.js:100-109`（`S.select` / `S.option` 显式浅色 + `colorScheme:'light'` 及说明注释），未动其他逻辑。
+
+### ② 七脚本回归（verifier 自跑，全部 exit 0）
+
+| 命令 | 结果 |
+|---|---|
+| `node test/client-smoke.mjs` | exit 0 |
+| `node test/routes-smoke.mjs` | exit 0（6 路由；case 列表+运行；对抗 secret 打码） |
+| `node test/run-selftest.mjs` | exit 0（homepage-smoke 通过验证 / durationMs 468） |
+| `node test/verify-secret-keep.mjs` | exit 0（冷跑 coldStart=true 4283ms；证据无明文） |
+| `node test/t9-review.mjs` | exit 0（4 例全不通过、responseLeak=false） |
+| `node test/t7-review.mjs` | exit 0（红底 exit0 仍判不通过 mismatch 99.48%） |
+| `node test/t12-ui.mjs` | exit 0（逻辑检查，非真实 UI） |
+
+另：`node test/repro-vars2.mjs` exit 0。新增 `node test/t17-review.mjs` exit 0：非法 key 整单 400 带行号且 nothing was saved、合法保存后可重读（GET/state == store）、导出仅当前环境且项目树无 .env、环境隔离/default 禁删、运行注入 activeEnv + 用例 env 优先。
+
+### ③ 缺陷
+
+| ID | 严重度 | 问题 | 修复要求 |
+|---|---|---|---|
+| F1 | 中 | 非法 key 保存 400 后，未保存的表格行与报错只存在 VarsTab 本地 state；切到「用例」tab 再切回时 VarsTab 被卸载重挂（client.js:585-588），草稿行（含合法 `API_URL` 行）与报错一并消失，页面回显旧存储（如空表）。按 t17 用户路径「填两行→保存→切 tab→切回」，合法值不在、也无报错。 | 保留跨 tab 的未保存草稿与报错：在 Panel 里让两个 tab 都保持挂载（用 `display:none` 切换）或把 entries/error 状态提升到 Panel/按 env 的模块级草稿；成功保存、切换环境、删除环境时清空草稿；在 t12-ui 逻辑测补「切 tab 再切回草稿+错误仍在」。 |
+| F2 | 低 | 客户端保存前过滤空 KEY 行（client.js:362-364），服务端按过滤后的 entries 下标报「row N」，表格有空白行时行号与屏幕行不一致。 | 提交时带上可见行号（或把空行也编入错误映射），让报错行号对应用户看到的行。 |
+
+## ⑨ t19 复审 t18（面板改造：标题命名 / 项目位置 / 环境变量 tab / 右上角环境切换 + Run All）
+
+复审时间 2026-12-15 00:30–00:45（Asia/Shanghai）。
+
+### ① 被审字节
+
+- `index.js`：`C383EC0EC6324FF37FA770D4F4F2A91E3CC8999401303BFF4DBF5581B726D7EE`（47148B），与 t18 结单一致；t20 未改动此文件。
+- `client.js`：t18 结单为 `190E6C2A0367E61ABB3D28D78D8532BDA842CF2B6F61D293166C4225D92BB54D`（37633B）。当前工作区为 `8EE1D93432D0CEADCD3BC61C8516AD8856596D7E57753BD96A94F3DA48B6D90D`（38314B）——t20（修 t17 的 F1/F2）在 t18 之后改写了 client.js。本节回归与独立复核按当前字节执行；t18 功能审阅同时对照了 t18 结单与当前代码。
+
+### ② 功能逐项
+
+| 验收点 | 结论 | 证据 |
+|---|---|---|
+| 左上标题可命名并持久化回显 | ✅ | 独立脚本 `D:\work\.tmp\t19-review.mjs`（工作区外，不碰仓库 test/）：POST `/settings {title:'t19独立复审标题'}` → GET `/state` 的 `title` 回显 → `C:/Users/lo2/.dsh/dsh-auto-e2e/settings.json` 中 `titles['D:/work']` 落盘；61 字标题返回 400；`{title:''}` 后 `state.title=''`（回退默认「E2E 用例 (n)」）。测试后 settings.json 备份恢复。 |
+| 可选项目位置；用例/基线存于该项目 `.dsh-auto-e2e/`；切换后列表更新并显示当前路径 | ✅ | 独立脚本：不存在的目录 400 且 `state.repoRoot` 不变；切到临时项目后 `repoRoot=<temp>`、`casesDir=<temp>/.dsh-auto-e2e/cases`、列表按 createdAt 倒序 `p3-newest, f1-fail, p2-pass, p1-oldest`，并持久化；切回 `D:/work` 后旧用例 `homepage-missing-text, homepage-smoke` 仍可读。 |
+| 「变量」tab 文案改为「环境变量」 | ✅ | client.js:704-708；`test/t12-ui.mjs` 断言通过。 |
+| 右上角有环境切换下拉，Run All 位于用例列表上方靠右（全局可见） | ⚠️ 部分 | 环境下拉在 header 右侧（client.js:669-676），两 tab 均可见（t12-ui 用例 10 断言 case tab 下 `data-e2e-env-select` 仍有 1 个）。Run All 在 cases-view 内部（client.js:714-727），切到「环境变量」tab 时 cases-view `display:none`，Run All 随之不可见，与「全局可见」及结单「.toolbar 跨两 tab 顶部」不符（见 F1）。 |
+| Run All 行为 | ✅ | 独立脚本：4 条临时用例（createdAt 倒序，第 1 条通过、第 2 条失败）→ `executed=2 total=4 passed=1 failed=1 failureRate=0.5 stoppedEarly=true`，`runs` 顺序 `[p3-newest, f1-fail]`；未执行的第 4 条 `status` 仍「未运行」、`lastRunAt=null`；2 条全通过项目 → `executed=2 passed=2 stoppedEarly=false` 顺序 `[a,b]`。与 `routes-smoke` 的 t18 区块一致。 |
+| 安全 / 兼容 | ✅ | 独立脚本：`/state` 与 `GET /variables` 响应 JSON 均不含明文 `NotARealSecret`；secret 行仍 `value:''` + `masked:'••••••'`；settings.json 仅存 `repoRoot`/`titles`，无 secret；旧用例切回后仍可读。 |
+
+### ③ 自跑回归（当前字节，全 exit 0）
+
+`node --check index.js` / `node --check client.js`；`client-smoke`（688ms）、`routes-smoke`（4600ms，8 路由 + t18 块）、`run-selftest`（1348ms）、`verify-secret-keep`（11812ms）、`t9-review`（4647ms）、`t7-review`（12829ms）、`t12-ui`（1105ms，逻辑检查非真实 UI）；另 `t17-review`、`repro-vars2` 也 exit 0。日志在 `D:\work\.tmp\t19-*.log`。注：`t17-review` 的 6→8 路由数断言由 t20 附带修正，现已通过。
+
+### ④ 真实桌面 UI 证据
+
+captain 桌面真点截图（已逐张读图）：`D:\work\.tmp\t18c.png`（00:34:03）、`t18d.png`（00:34:38）、`t18e.png`（00:35:21）显示新面板：标题「E2E 用例 (2)」+编辑图标、项目位置「D:\work」+「切换项目」、tabs「用例 / 环境变量」、右上「环境变量 [default v]」下拉、Run All 在用例列表上方靠右、两条用例（BUG-1001 通过验证 / BUG-1002 不通过）各有 Run。`t18a/b.png` 为无关会话画面（QMT），不引用。
+
+验收时尚未看到：标题改名保存、项目位置切换、环境切换、点 Run All／单条 Run、切到「环境变量」tab 的桌面操作证据——这些由 captain 后续补充；本机无桌面工具，verifier 未亲自真点，只能逻辑渲染（t12-ui）+ 读图。
+
+### ⑤ 缺陷
+
+| ID | 严重度 | 问题 | 修复要求 |
+|---|---|---|---|
+| F1 | 中 | Run All 条在 cases-view 内（client.js:714-727），切到「环境变量」tab 时 cases-view 被 `display:none` 隐藏，Run All 不可见；结单宣称「.toolbar 跨两 tab 顶部」不成立。任务要求「两者在面板顶部全局可见」。 | 把 Run All 条提到两个 view 之外（header 之下、cases-view/vars-view 之上），使两 tab 都可见且仍在用例列表上方靠右；t12-ui 增断言：切到 vars tab 后 `data-e2e-run-all` 仍存在且无 `display:none` 祖先。 |
+| F2 | 低 | `/run-all` 响应实际字段为 `{ok,total,executed,passed,failed,stoppedEarly,failureRate,runs}`（index.js:821、1028），t18 结单声称 `failureRatio / threshold / cases / runs`。 | 在响应补 `failureRatio`（=failureRate）与 `threshold: 0.3`，或修正结单说明；在 routes-smoke 断言这些字段。 |
+| F3 | 低 | POST `/settings` 同时带 `title` 与 `repoRoot` 时，先 `saveSettingsPatch({title})` 按旧 repoRoot 记 title，再切 repoRoot（index.js:1052-1059），标题落到旧项目下。 | 先应用 repoRoot 再写 title，或让 `saveSettingsPatch` 接收目标 root 一次原子写入；补一条同时带两字段的用例。 |
+
+观察（非缺陷）：`GET /api/auto-e2e/state?env=dev` 返回的 `env` 为 `dev` 而 `activeEnv` 仍是 store 的 active（index.js:895-915、978-979）；UI 不传该参数，无用户可见影响。
+
+**verdict：needs_revision**（F1 中未满足「两者在面板顶部全局可见」；F2/F3 低）。

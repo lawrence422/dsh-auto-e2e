@@ -11,7 +11,7 @@
  * exiting 0 while the images mismatch, are both real. See §5.3.
  */
 import { spawn, execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, normalize, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { randomBytes } from 'node:crypto'
@@ -67,7 +67,7 @@ function writeJson(file, value) {
 function settings() {
   const existing = readJson(SETTINGS_FILE, null)
   if (existing && typeof existing === 'object') return existing
-  const seeded = { repoRoot: process.env.DSH_AUTO_E2E_ROOT || 'D:/work' }
+  const seeded = { repoRoot: process.env.DSH_AUTO_E2E_ROOT || 'D:/work', titles: {} }
   writeJson(SETTINGS_FILE, seeded)
   return seeded
 }
@@ -75,6 +75,30 @@ function settings() {
 export function repoRoot() {
   const fromEnv = process.env.DSH_AUTO_E2E_ROOT
   return resolve(fromEnv || settings().repoRoot || process.cwd())
+}
+
+// t18: panel title is a local UI preference per project (settings.json `titles`),
+// so naming the panel never writes into the project tree. Empty = default title.
+function projectTitle(root = repoRoot()) {
+  const titles = settings().titles
+  return titles && typeof titles === 'object' && typeof titles[root] === 'string' ? titles[root] : ''
+}
+
+function saveSettingsPatch(patch, rootOverride) {
+  const current = settings()
+  const next = { ...current }
+  const titles = { ...(current.titles && typeof current.titles === 'object' ? current.titles : {}) }
+  // A combined { repoRoot, title } patch writes the title under the target root
+  // (one atomic write): never under the old project.
+  const targetRoot = rootOverride || patch.repoRoot || repoRoot()
+  if (patch.title !== undefined) {
+    if (patch.title) titles[targetRoot] = patch.title
+    else delete titles[targetRoot]
+  }
+  next.titles = titles
+  if (patch.repoRoot !== undefined) next.repoRoot = patch.repoRoot
+  writeJson(SETTINGS_FILE, next)
+  return next
 }
 
 function casesDir() { return join(repoRoot(), '.dsh-auto-e2e', 'cases') }
@@ -789,6 +813,47 @@ async function runCase(caseId, trigger) {
   })
 }
 
+/**
+ * t18: Run All — rerun every case in list order (createdAt desc), one at a
+ * time on the same serial queue. Original brief rule: stop and ask the user
+ * once the failure ratio exceeds 30% (checked after each finished case, while
+ * cases remain). Cases not reached stay untouched (their status is unchanged).
+ */
+async function runAll(trigger) {
+  const cases = loadCases()
+  const summary = { total: cases.length, executed: 0, passed: 0, failed: 0, stoppedEarly: false, failureRate: 0, failureRatio: 0, threshold: 0.3, runs: [] }
+  for (const c of cases) {
+    let outcome = STATUS.fail
+    let runInfo = null
+    try {
+      const result = await runCase(c.id, trigger)
+      runInfo = result.run
+      outcome = result.run.outcome
+    } catch (error) {
+      runInfo = { outcome: STATUS.fail, error: redact(String(error && error.message || error)), failedStep: null }
+    }
+    summary.executed++
+    if (outcome === STATUS.pass) summary.passed++
+    else summary.failed++
+    summary.failureRate = summary.executed > 0 ? summary.failed / summary.executed : 0
+    summary.failureRatio = summary.failureRate
+    summary.runs.push({
+      id: c.id,
+      name: c.name,
+      outcome,
+      runId: runInfo.runId || null,
+      durationMs: typeof runInfo.durationMs === 'number' ? runInfo.durationMs : null,
+      totalMs: typeof runInfo.totalMs === 'number' ? runInfo.totalMs : null,
+      error: outcome === STATUS.pass ? null : redact(String((runInfo.failedStep && runInfo.failedStep.error) || runInfo.error || 'a check failed')),
+    })
+    if (summary.failureRatio > summary.threshold && summary.executed < cases.length) {
+      summary.stoppedEarly = true
+      break
+    }
+  }
+  return summary
+}
+
 // ---------------------------------------------------------------- HTTP layer
 
 function isLoopback(req) {
@@ -836,6 +901,7 @@ function statePayload(envName) {
   const { env, vars, secrets } = loadVariables(envName)
   return {
     ok: true,
+    title: projectTitle(),
     repoRoot: repoRoot(),
     casesDir: casesDir(),
     localRoot: LOCAL_ROOT,
@@ -958,6 +1024,53 @@ function buildRoutes(logger) {
     },
     {
       kind: 'exact',
+      path: `${API}/run-all`,
+      handler: async (req, res) => {
+        if (!guard(req, res, 'POST')) return
+        try {
+          const summary = await runAll('run-all')
+          sendJson(res, 200, { ok: true, ...summary })
+        } catch (error) {
+          logger.warn('[auto-e2e] run-all failed: %s', String(error && error.message || error))
+          sendJson(res, 500, { error: redact(String(error && error.message || error)) })
+        }
+      },
+    },
+    {
+      kind: 'exact',
+      path: `${API}/settings`,
+      handler: async (req, res) => {
+        if (!guard(req, res, 'POST')) return
+        try {
+          const body = await readJsonBody(req)
+          let nextRoot = null
+          if (body.repoRoot !== undefined) {
+            const raw = String(body.repoRoot || '').trim()
+            if (raw === '') return sendJson(res, 400, { ok: false, error: 'project path is required' })
+            const resolved = resolve(raw)
+            let isDir = false
+            try { isDir = statSync(resolved).isDirectory() } catch { isDir = false }
+            if (!isDir) return sendJson(res, 400, { ok: false, error: `project path does not exist or is not a directory: ${resolved}` })
+            nextRoot = resolved
+          }
+          let title
+          if (body.title !== undefined) {
+            title = String(body.title ?? '').trim()
+            if (title.length > 60) return sendJson(res, 400, { ok: false, error: 'title too long (max 60 characters)' })
+          }
+          // Apply repoRoot and title together in one atomic settings write; a
+          // combined patch keys the title under the new root, not the old one.
+          const patch = {}
+          if (nextRoot) patch.repoRoot = nextRoot
+          if (title !== undefined) patch.title = title
+          if (Object.keys(patch).length > 0) saveSettingsPatch(patch, nextRoot || undefined)
+          if (nextRoot) ensureDir(join(repoRoot(), '.dsh-auto-e2e', 'cases'))
+          sendJson(res, 200, statePayload())
+        } catch (error) { sendJson(res, 500, { error: redact(String(error && error.message || error)) }) }
+      },
+    },
+    {
+      kind: 'exact',
       path: `${API}/variables`,
       handler: async (req, res) => {
         if (!isLoopback(req)) return sendJson(res, 403, { error: 'forbidden: loopback only' })
@@ -1067,6 +1180,7 @@ export function apply(ctx) {
 /** Test seam: exposed for node-level self-tests (no GUI needed). Not a public API. */
 export const internals = {
   runCase,
+  runAll,
   statePayload,
   loadCases,
   summarizeCase,
@@ -1077,7 +1191,9 @@ export const internals = {
   loadVariables,
   loadStore,
   variablesPayload,
+  projectTitle,
   storeFile: STORE_FILE,
+  settingsFile: SETTINGS_FILE,
   envText,
   localRoot: LOCAL_ROOT,
   workspaceDir: WS_DIR,

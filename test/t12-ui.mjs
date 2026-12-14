@@ -167,14 +167,36 @@ let savedPayload = null
 let revealCalls = 0
 const fetchLog = []
 let rejectInvalidSaves = false
+let activeEnv = 'default'
+let stateTitle = ''
+let stateRepoRoot = 'D:/work'
+const savedSettings = []
+let runAllCalls = 0
 let envText = '# exported\nBASE_URL="http://127.0.0.1:4517"\nE2E_PASSWORD="' + SECRET + '"\n'
 
 globalThis.fetch = async (url, options = {}) => {
   const body = typeof options.body === 'string' ? JSON.parse(options.body) : null
   fetchLog.push({ url, method: options.method || 'GET', body })
   const json = (payload) => ({ ok: true, json: async () => payload })
+  if (url.includes('run-all')) {
+    runAllCalls += 1
+    return json({ ok: true, total: 2, executed: 2, passed: 1, failed: 1, stoppedEarly: true, failureRate: 0.5, runs: [] })
+  }
+  if (url.includes('settings')) {
+    savedSettings.push(body)
+    if (body && body.title !== undefined) stateTitle = body.title
+    if (body && body.repoRoot !== undefined) stateRepoRoot = body.repoRoot
+    return json({ ok: true, title: stateTitle, repoRoot: stateRepoRoot, cases: CASES, variables: { keys: ['BASE_URL'], secrets: ['E2E_PASSWORD'], storePath: 'C:/Users/lo2/.dsh/dsh-auto-e2e/variables.json', count: 2, env: activeEnv, activeEnv, envs: ['default', 'dev', 'test'] } })
+  }
   if (url.includes('variables')) {
     if ((options.method || 'GET') === 'POST') {
+      if (body && body.action === 'setActive') {
+        activeEnv = body.env
+        return json({ ok: true, activeEnv, env: activeEnv, envs: ['default', 'dev', 'test'], entries, storePath: 'C:/Users/lo2/.dsh/dsh-auto-e2e/variables.json', secrets: entries.filter((e) => e.secret).map((e) => ({ key: e.key, masked: '••••••' })) })
+      }
+      if (body && (body.action === 'createEnv' || body.action === 'deleteEnv')) {
+        return json({ ok: true, activeEnv, env: activeEnv, envs: ['default', 'dev', 'test'], entries, storePath: 'C:/Users/lo2/.dsh/dsh-auto-e2e/variables.json' })
+      }
       savedPayload = body.entries
       if (rejectInvalidSaves) {
         const badIndex = savedPayload.findIndex((e) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(e.key || '')))
@@ -190,9 +212,9 @@ globalThis.fetch = async (url, options = {}) => {
       }
       const secretKeys = savedPayload.filter((e) => /(PASSWORD|SECRET|TOKEN)/i.test(e.key))
       entries = savedPayload.map((e) => ({ key: e.key, value: /(PASSWORD|SECRET|TOKEN)/i.test(e.key) ? '' : e.value, secret: /(PASSWORD|SECRET|TOKEN)/i.test(e.key), masked: /(PASSWORD|SECRET|TOKEN)/i.test(e.key) ? '••••••' : null }))
-      return json({ ok: true, activeEnv: 'default', env: 'default', envs: ['default', 'dev', 'test'], entries, storePath: 'C:/Users/lo2/.dsh/dsh-auto-e2e/variables.json', secrets: secretKeys.map((e) => ({ key: e.key, masked: '••••••' })) })
+      return json({ ok: true, activeEnv, env: activeEnv, envs: ['default', 'dev', 'test'], entries, storePath: 'C:/Users/lo2/.dsh/dsh-auto-e2e/variables.json', secrets: secretKeys.map((e) => ({ key: e.key, masked: '••••••' })) })
     }
-    return json({ ok: true, activeEnv: 'default', env: 'default', envs: ['default', 'dev', 'test'], entries, storePath: 'C:/Users/lo2/.dsh/dsh-auto-e2e/variables.json', vars: {}, secrets: entries.filter((e) => e.secret).map((e) => ({ key: e.key, masked: '••••••' })) })
+    return json({ ok: true, activeEnv, env: activeEnv, envs: ['default', 'dev', 'test'], entries, storePath: 'C:/Users/lo2/.dsh/dsh-auto-e2e/variables.json', vars: {}, secrets: entries.filter((e) => e.secret).map((e) => ({ key: e.key, masked: '••••••' })) })
   }
   if (url.includes('reveal')) {
     revealCalls += 1
@@ -201,7 +223,7 @@ globalThis.fetch = async (url, options = {}) => {
   if (url.includes('export-env')) return json({ ok: true, envText, keys: 2, filename: '.env', plaintext: true })
   if (url.includes('case?')) return json(DETAIL)
   if (url.includes('run')) return json({ ok: true, run: DETAIL.latestRun, case: CASES[0] })
-  if (url.includes('state')) return json({ ok: true, repoRoot: 'D:/work', casesDir: 'D:/work/.dsh-auto-e2e/cases', localRoot: 'C:/Users/lo2/.dsh/dsh-auto-e2e', cases: CASES, variables: { keys: ['BASE_URL'], secrets: ['E2E_PASSWORD'], storePath: 'C:/Users/lo2/.dsh/dsh-auto-e2e/variables.json', count: 2 } })
+  if (url.includes('state')) return json({ ok: true, repoRoot: stateRepoRoot, title: stateTitle, casesDir: `${stateRepoRoot}/.dsh-auto-e2e/cases`, localRoot: 'C:/Users/lo2/.dsh/dsh-auto-e2e', cases: CASES, variables: { keys: ['BASE_URL'], secrets: ['E2E_PASSWORD'], storePath: 'C:/Users/lo2/.dsh/dsh-auto-e2e/variables.json', count: 2, env: activeEnv, activeEnv, envs: ['default', 'dev', 'test'] } })
   throw new Error(`unexpected fetch: ${url}`)
 }
 
@@ -233,8 +255,8 @@ if (process.env.T12_DEBUG) console.error('TREE:', textOf(tree).slice(0, 400), 'L
 const firstRender = JSON.stringify(tree)
 
 // 1) 两个 tab、没有「详情」tab、列表倒序
-const tabLabels = findAll((node) => node.type === 'button' && ['用例', '变量'].includes(textOf(node).trim())).map((n) => textOf(n).trim())
-assert.deepEqual(tabLabels, ['用例', '变量'], `tabs must be only 用例/变量, got ${JSON.stringify(tabLabels)}`)
+const tabLabels = findAll((node) => node.type === 'button' && ['用例', '环境变量'].includes(textOf(node).trim())).map((n) => textOf(n).trim())
+assert.deepEqual(tabLabels, ['用例', '环境变量'], `tabs must be only 用例/环境变量, got ${JSON.stringify(tabLabels)}`)
 assert.ok(!allStrings(tree).some((s) => s.trim() === '详情'), 'no 详情 tab allowed')
 const rowIds = findAll((node) => node.props && node.props['data-e2e-case-row']).map((n) => n.props['data-e2e-case-row'])
 assert.deepEqual(rowIds, CASES.map((c) => c.id), 'case rows keep the given createdAt desc order')
@@ -249,7 +271,7 @@ await act(clickCase('homepage-smoke'))
 assert.equal(findAll((node) => node.props && node.props['data-e2e-detail']).length, 0, 'row collapses on second click')
 
 // 3) 变量表格：密码只一行、默认掩码、DOM 无明文
-await act(clickButton('变量'))
+await act(clickButton('环境变量'))
 const pwdRow = varRowByKey('E2E_PASSWORD')
 assert.ok(pwdRow, 'E2E_PASSWORD exactly one row')
 assert.ok(varRowByKey('BASE_URL'), 'BASE_URL row present')
@@ -321,7 +343,7 @@ assert.equal(findAll((node) => node.props && node.props['data-e2e-run']).length,
 
 // 8) t16：非法 key 保存失败时，指出行号且保留用户已填的所有行（保存后不静默消失）。
 rejectInvalidSaves = true
-await act(clickButton('变量'))
+await act(clickButton('环境变量'))
 await act(findAll((node) => node.props && 'data-e2e-var-add' in node.props)[0].props.onClick)
 const badRow = emptyVarRow()
 const badInputs = findAllIn(badRow, (node) => node.type === 'input')
@@ -339,6 +361,110 @@ const badRemove = findAll((node) => node.props && node.props['data-e2e-var-remov
 await act(badRemove.props.onClick)
 await act(findAll((node) => node.props && 'data-e2e-var-save' in node.props)[0].props.onClick)
 assert.ok(textOf(tree).includes('已保存到环境「default」的本地变量库'), 'save succeeds after fixing the key')
+
+// 9) t18：左上标题可编辑并持久化；默认是「E2E 用例 (n)」
+assert.equal(textOf(findOne((node) => node.props && 'data-e2e-title' in node.props)), 'E2E 用例 (2)', 'default title with count')
+await act(findAll((node) => node.props && 'data-e2e-title-edit' in node.props)[0].props.onClick)
+const titleInput = findOne((node) => node.type === 'input' && node.props['data-e2e-title-input'] !== undefined)
+await act(() => titleInput.props.onChange({ target: { value: '我的项目 E2E' } }))
+await act(findAll((node) => node.props && 'data-e2e-title-save' in node.props)[0].props.onClick)
+assert.equal(textOf(findOne((node) => node.props && 'data-e2e-title' in node.props)), '我的项目 E2E (2)', 'custom title persists across refresh')
+assert.ok(savedSettings.some((s) => s && s.title === '我的项目 E2E'), 'title saved via POST /settings')
+
+// 10) t18：环境变量切换在右上角（全局，两 tab 都在），切换写入 activeEnv
+const headSelect = findOne((node) => node.props && 'data-e2e-env-select' in node.props)
+assert.equal(headSelect.props.value, 'default', 'global env select starts at active env')
+await act(() => headSelect.props.onChange({ target: { value: 'dev' } }))
+assert.ok(fetchLog.some((e) => e.method === 'POST' && e.url.endsWith('variables') && e.body && e.body.action === 'setActive' && e.body.env === 'dev'), 'env switch persists via /variables setActive')
+assert.equal(findOne((node) => node.props && 'data-e2e-env-select' in node.props).props.value, 'dev', 'global env select reflects the switch')
+
+// 11) t18：Run All 移到用例列表上方靠右；点它重跑全部并提示失败率
+await act(clickButton('用例'))
+assert.equal(findAll((node) => node.props && 'data-e2e-env-select' in node.props).length, 1, 'env select visible on the cases tab too')
+const runAllBar = findOne((node) => node.props && node.props['data-e2e-run-all-bar'] !== undefined)
+const runAllBtn = findAllIn(runAllBar, (n) => n.type === 'button' && n.props['data-e2e-run-all'] !== undefined)
+assert.equal(runAllBtn.length, 1, 'one Run All button in the bar above the case list')
+const runAllIndex = JSON.stringify(tree).indexOf('data-e2e-run-all-bar')
+const caseListIndex = JSON.stringify(tree).indexOf('data-e2e-case-list')
+assert.ok(runAllIndex >= 0 && caseListIndex > runAllIndex, 'Run All bar renders above the case list')
+await act(runAllBtn[0].props.onClick)
+assert.equal(runAllCalls, 1, 'Run All POSTs /run-all')
+assert.ok(textOf(tree).includes('已重跑 2/2 条：通过 1，失败 1'), 'Run All shows its summary')
+assert.ok(textOf(tree).includes('超过 30%'), 'Run All surfaces the >30% stop rule')
+
+// 12) t18：标题下方显示当前项目位置，可切换到其它项目并持久化
+assert.equal(textOf(findOne((node) => node.props && 'data-e2e-project-path' in node.props)), 'D:/work', 'current project path shown')
+await act(findAll((node) => node.props && 'data-e2e-project-edit' in node.props)[0].props.onClick)
+const projInput = findOne((node) => node.type === 'input' && node.props['data-e2e-project-input'] !== undefined)
+await act(() => projInput.props.onChange({ target: { value: 'D:/other-project' } }))
+await act(findAll((node) => node.props && 'data-e2e-project-save' in node.props)[0].props.onClick)
+assert.equal(textOf(findOne((node) => node.props && 'data-e2e-project-path' in node.props)), 'D:/other-project', 'project path updates after switch')
+assert.ok(savedSettings.some((s) => s && s.repoRoot === 'D:/other-project'), 'project switch saved via POST /settings')
+
+// 13) t20 F1：未保存草稿与报错跨 tab 保留（两个 tab 保持挂载，display:none 切换）
+await act(clickButton('环境变量'))
+await act(findAll((node) => node.props && 'data-e2e-var-add' in node.props)[0].props.onClick)
+const draftRow = emptyVarRow()
+const draftInputs = findAllIn(draftRow, (node) => node.type === 'input')
+await act(() => draftInputs[0].props.onChange({ target: { value: 'ZZ_DRAFT' } }))
+await act(() => draftInputs[1].props.onChange({ target: { value: 'draft-val' } }))
+await act(clickButton('用例'))
+await act(clickButton('环境变量'))
+assert.ok(varRowByKey('ZZ_DRAFT'), 'unsaved draft row survives tab switch')
+assert.ok(JSON.stringify(varRowByKey('ZZ_DRAFT')).includes('draft-val'), 'draft value survives tab switch')
+
+// 14) t20 F2：空白 KEY 行不提交，但报错行号映射回用户看到的表格行号
+rejectInvalidSaves = true
+await act(findAll((node) => node.props && 'data-e2e-var-add' in node.props)[0].props.onClick)
+await act(findAll((node) => node.props && 'data-e2e-var-add' in node.props)[0].props.onClick)
+const visibleRows = varRows()
+const lastRow = visibleRows[visibleRows.length - 1]
+const badRowInputs = findAllIn(lastRow, (node) => node.type === 'input')
+await act(() => badRowInputs[0].props.onChange({ target: { value: 'bad.key' } }))
+await act(() => badRowInputs[1].props.onChange({ target: { value: 'x' } }))
+await act(findAll((node) => node.props && 'data-e2e-var-save' in node.props)[0].props.onClick)
+assert.ok(textOf(tree).includes('row 6'), `error names the visible row: ${textOf(tree)}`)
+assert.ok(textOf(tree).includes('bad.key'), 'error keeps the key name')
+assert.equal(textOf(tree).includes('row 5'), false, 'error does not name the submitted-only row number')
+rejectInvalidSaves = false
+const badRemove2 = findAll((node) => node.props && node.props['data-e2e-var-remove'] === 'bad.key')[0]
+await act(badRemove2.props.onClick)
+const blankRemove = findAll((node) => node.props && node.props['data-e2e-var-remove'] === '')[0]
+await act(blankRemove.props.onClick)
+await act(findAll((node) => node.props && 'data-e2e-var-add' in node.props)[0].props.onClick)
+await act(findAll((node) => node.props && 'data-e2e-var-save' in node.props)[0].props.onClick)
+assert.ok(textOf(tree).includes('已保存到环境'), 'save succeeds after fixing the table')
+assert.equal(emptyVarRow(), undefined, 'blank draft row is cleared after a successful save')
+assert.equal(textOf(tree).includes('invalid variable key'), false, 'previous error is cleared after a successful save')
+
+// 15) t20 F1：切换环境、删除环境都会清空未保存草稿
+const headerSelect = () => findOne((node) => node.props && 'data-e2e-env-select' in node.props)
+await act(() => headerSelect().props.onChange({ target: { value: 'dev' } }))
+await act(findAll((node) => node.props && 'data-e2e-var-add' in node.props)[0].props.onClick)
+const draft2 = emptyVarRow()
+const draft2Inputs = findAllIn(draft2, (node) => node.type === 'input')
+await act(() => draft2Inputs[0].props.onChange({ target: { value: 'ZZ_DRAFT2' } }))
+assert.ok(varRowByKey('ZZ_DRAFT2'), 'draft row exists before env switch')
+await act(() => headerSelect().props.onChange({ target: { value: 'default' } }))
+assert.equal(varRowByKey('ZZ_DRAFT2'), undefined, 'switching env clears the unsaved draft')
+assert.ok(varRowByKey('ZZ_DRAFT'), 'previously saved row reloads from the store')
+await act(() => headerSelect().props.onChange({ target: { value: 'dev' } }))
+await act(findAll((node) => node.props && 'data-e2e-var-add' in node.props)[0].props.onClick)
+const draft3 = emptyVarRow()
+const draft3Inputs = findAllIn(draft3, (node) => node.type === 'input')
+await act(() => draft3Inputs[0].props.onChange({ target: { value: 'ZZ_DRAFT3' } }))
+await act(findAll((node) => node.props && 'data-e2e-env-delete' in node.props)[0].props.onClick)
+await act(findAll((node) => node.props && 'data-e2e-env-delete-confirm' in node.props)[0].props.onClick)
+assert.equal(varRowByKey('ZZ_DRAFT3'), undefined, 'deleting the env clears the unsaved draft')
+await act(() => headerSelect().props.onChange({ target: { value: 'default' } }))
+
+// 16) t22：Run All 条提到两个 view 之外 —— 切到环境变量 tab 后仍存在，且无 display:none 祖先
+const runAllChain = findPathTo((node) => node.props && 'data-e2e-run-all' in node.props)
+assert.ok(runAllChain, 'Run All button still rendered on the vars tab')
+assert.equal(runAllChain.some((node) => node.props && node.props.style && node.props.style.display === 'none'), false, 'Run All has no display:none ancestor on the vars tab')
+const barChain = findPathTo((node) => node.props && node.props['data-e2e-run-all-bar'] !== undefined)
+assert.ok(barChain, 'Run All bar rendered on the vars tab')
+assert.equal(barChain.some((node) => node.props && node.props.style && node.props.style.display === 'none'), false, 'Run All bar has no display:none ancestor')
 
 console.log(JSON.stringify({
   ok: true,
@@ -371,4 +497,23 @@ function findAllIn(node, pred) {
 }
 function clickCase(id) {
   return findOne((node) => node.props && node.props['data-e2e-case-toggle'] === id).props.onClick
+}
+
+function findPathTo(pred, node = tree, chain = []) {
+  if (node == null) return null
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findPathTo(pred, child, chain)
+      if (found) return found
+    }
+    return null
+  }
+  if (typeof node !== 'object') return null
+  const nextChain = [...chain, node]
+  if (node.type && pred(node)) return nextChain
+  for (const child of node.children || []) {
+    const found = findPathTo(pred, child, nextChain)
+    if (found) return found
+  }
+  return null
 }

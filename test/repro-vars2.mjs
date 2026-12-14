@@ -12,7 +12,7 @@ const ctx = {
 }
 apply(ctx)
 const byPath = new Map(routes.map((r) => [r.path, r]))
-assert.equal(routes.length, 6)
+assert.equal(routes.length, 8)
 
 function call(path, { method = 'GET', query = '', body = null } = {}) {
   const route = byPath.get(path)

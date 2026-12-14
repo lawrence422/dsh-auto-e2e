@@ -2,8 +2,8 @@
 // 覆盖：state 倒序、变量打码、run 真跑浏览器、响应里没有明文密码。
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { apply, internals } from '../index.js'
 
 const routes = []
@@ -16,8 +16,8 @@ const ctx = {
 apply(ctx)
 const byPath = new Map(routes.map((r) => [r.path, r]))
 console.log('routes:', routes.map((r) => r.path).join(', '))
-// 6 routes：variables 的 GET/POST 按 method 合并在同一路径上，reveal 为 t10 新增。
-assert.equal(routes.length, 6)
+// 8 routes：variables 的 GET/POST 按 method 合并在同一路径上；t18 新增 settings/run-all。
+assert.equal(routes.length, 8)
 
 function call(path, { method = 'GET', query = '', body = null } = {}) {
   const route = byPath.get(path)
@@ -312,4 +312,104 @@ try {
     if (blockRun.evidenceDir) rmSync(blockRun.evidenceDir, { recursive: true, force: true })
   }
 }
+// t18：设置（标题持久化 / 项目位置切换）、项目级 .dsh-auto-e2e 读取、Run All 的 >30% 停止规则。
+const SETTINGS_FILE = 'C:/Users/lo2/.dsh/dsh-auto-e2e/settings.json'
+const settingsBackup = existsSync(SETTINGS_FILE) ? readFileSync(SETTINGS_FILE, 'utf8') : null
+const originalRoot = JSON.parse((await call('/api/auto-e2e/state')).body).repoRoot
+const tempProject = resolve(`D:/work/.tmp/e2e-proj-${process.pid}`)
+const tempProjectData = join(tempProject, '.dsh-auto-e2e')
+const tempCasesDir = join(tempProjectData, 'cases')
+const t18Runs = []
+const t18EvidenceCases = []
+const FIXTURE_URL = 'file:///D:/work/dsh-auto-e2e/test/fixture/page.html'
+try {
+  // 标题：可命名并持久化（读 state 回显），空标题恢复默认。
+  const t1 = JSON.parse((await call('/api/auto-e2e/settings', { method: 'POST', body: { title: '冒烟项目' } })).body)
+  assert.equal(t1.title, '冒烟项目')
+  assert.equal(t1.repoRoot, originalRoot)
+  const t2 = JSON.parse((await call('/api/auto-e2e/state')).body)
+  assert.equal(t2.title, '冒烟项目', 'title survives a state re-read')
+  const onDiskSettings = JSON.parse(readFileSync(SETTINGS_FILE, 'utf8'))
+  assert.equal(onDiskSettings.titles[originalRoot], '冒烟项目', 'title persisted in local settings (not in the project tree)')
+  const tooLong = await call('/api/auto-e2e/settings', { method: 'POST', body: { title: 'x'.repeat(61) } })
+  assert.equal(tooLong.status, 400, 'over-long title is refused')
+  const t3 = JSON.parse((await call('/api/auto-e2e/settings', { method: 'POST', body: { title: '' } })).body)
+  assert.equal(t3.title, '', 'empty title falls back to the default')
+
+  // 非法项目路径被拒绝，当前项目不变。
+  const badRoot = await call('/api/auto-e2e/settings', { method: 'POST', body: { repoRoot: join(tempProject, 'does-not-exist') } })
+  assert.equal(badRoot.status, 400, 'missing project dir is refused')
+  assert.equal(JSON.parse((await call('/api/auto-e2e/state')).body).repoRoot, originalRoot, 'failed switch leaves the project untouched')
+
+  // 准备临时项目：用例存在 <项目>/.dsh-auto-e2e/cases，基线读自 <项目>/.dsh-auto-e2e/baselines。
+  mkdirSync(tempCasesDir, { recursive: true })
+  const writeCase = (id, name, createdAt, steps, checks = []) => writeFileSync(join(tempCasesDir, `${id}.json`), JSON.stringify({
+    schemaVersion: 1, id, name, expect: 'diag', format: 'batch', steps, checks, retries: 0,
+    status: '未运行', autoFixDisabled: true, pendingRecompile: false, history: [],
+    createdAt, updatedAt: createdAt,
+  }, null, 2) + '\n')
+  writeCase('a-pass', '临时通过用例', '2026-12-13T04:00:00.000Z', [['open', FIXTURE_URL]])
+  writeCase('b-fail', '临时失败用例', '2026-12-13T03:00:00.000Z', [['open', FIXTURE_URL], ['click', '#does-not-exist']])
+  writeCase('c-later', '临时后续用例', '2026-12-13T01:00:00.000Z', [['open', FIXTURE_URL]])
+  writeCase('d-baseline', '临时基线用例', '2026-12-13T02:00:00.000Z', [['open', FIXTURE_URL]], [{ id: 's1', kind: 'screenshot', spec: { baseline: 'baselines/x.png', maxMismatchPct: 0.5 } }])
+
+  // t22：同时带 repoRoot + title 补丁 → 一次原子写入，title 落在新根下（不是旧项目）。
+  const combined = JSON.parse((await call('/api/auto-e2e/settings', { method: 'POST', body: { repoRoot: tempProject, title: '双字段项目' } })).body)
+  assert.equal(combined.repoRoot, tempProject, 'combined patch switches the project')
+  assert.equal(combined.title, '双字段项目', 'combined patch writes the title under the new project root')
+  const combinedSettings = JSON.parse(readFileSync(SETTINGS_FILE, 'utf8'))
+  assert.equal(combinedSettings.titles[tempProject], '双字段项目', 'title stored under the new root key')
+  assert.equal(combinedSettings.titles[originalRoot], undefined, 'old project keeps no title from the combined patch')
+  const cleared = JSON.parse((await call('/api/auto-e2e/settings', { method: 'POST', body: { title: '' } })).body)
+  assert.equal(cleared.title, '', 'title cleared for the next assertions')
+
+  // 切换项目：state 读到新路径解析后的 repoRoot、用例目录位于该项目 .dsh-auto-e2e/ 下、列表来自该项目。
+  const switched = JSON.parse((await call('/api/auto-e2e/settings', { method: 'POST', body: { repoRoot: tempProject } })).body)
+  assert.equal(switched.repoRoot, tempProject, 'switching project updates repoRoot')
+  assert.equal(switched.casesDir, tempCasesDir, 'cases dir is <project>/.dsh-auto-e2e/cases')
+  assert.deepEqual(switched.cases.map((c) => c.id), ['a-pass', 'b-fail', 'd-baseline', 'c-later'], 'case list reads the selected project (createdAt desc)')
+  assert.equal(switched.title, '', 'a different project has no custom title')
+  const switchedState = JSON.parse((await call('/api/auto-e2e/state')).body)
+  assert.equal(switchedState.repoRoot, tempProject, 'project switch persisted')
+
+  // 基线路径解析到所选项目：缺失基线报出 <project>/.dsh-auto-e2e/baselines/x.png。
+  const baselineRun = JSON.parse((await call('/api/auto-e2e/run', { method: 'POST', body: { id: 'd-baseline' } })).body)
+  t18Runs.push(baselineRun.run.runId)
+  t18EvidenceCases.push('d-baseline')
+  assert.equal(baselineRun.run.outcome, '不通过')
+  const baselineDetail = String((baselineRun.run.checkResults[0] || {}).detail || '')
+  assert.ok(baselineDetail.includes(join(tempProjectData, 'baselines', 'x.png')), `baseline resolves against the chosen project: ${baselineDetail}`)
+
+  // Run All：按列表顺序跑；通过 1、失败 1 → 50% > 30% 且还有剩余用例 → 提前停止，未执行的用例保持原样。
+  const runAll = JSON.parse((await call('/api/auto-e2e/run-all', { method: 'POST', body: {} })).body)
+  assert.equal(runAll.ok, true)
+  assert.equal(runAll.total, 4)
+  assert.equal(runAll.executed, 2, `stop rule fires at 50% failure: ${JSON.stringify(runAll)}`)
+  assert.equal(runAll.passed, 1)
+  assert.equal(runAll.failed, 1)
+  assert.equal(runAll.stoppedEarly, true, 'stopped early and asks the user')
+  assert.ok(Math.abs(runAll.failureRate - 0.5) < 1e-9)
+  assert.equal(runAll.failureRatio, runAll.failureRate, 'failureRatio mirrors failureRate')
+  assert.ok(Math.abs(runAll.failureRatio - 0.5) < 1e-9, 'failureRatio reports the failure ratio')
+  assert.equal(runAll.threshold, 0.3, 'threshold reports the 30% stop rule')
+  assert.deepEqual(runAll.runs.map((r) => r.id), ['a-pass', 'b-fail'], 'runs happen in createdAt desc order')
+  for (const r of runAll.runs) if (r.runId) t18Runs.push(r.runId)
+  t18EvidenceCases.push('b-fail')
+  const afterAll = JSON.parse((await call('/api/auto-e2e/state')).body)
+  const later = afterAll.cases.find((c) => c.id === 'c-later')
+  assert.equal(later.status, '未运行', 'cases not reached by Run All stay untouched')
+  assert.equal(later.lastRunAt, null, 'cases not reached by Run All have no new run')
+
+  // 切回原项目：列表回来，标题映射按项目各自保存。
+  const back = JSON.parse((await call('/api/auto-e2e/settings', { method: 'POST', body: { repoRoot: originalRoot } })).body)
+  assert.equal(back.repoRoot, originalRoot)
+  assert.deepEqual(back.cases.map((c) => c.id), ids, 'switching back restores the original case list')
+} finally {
+  rmSync(tempProject, { recursive: true, force: true })
+  for (const runId of t18Runs) rmSync(join('C:/Users/lo2/.dsh/dsh-auto-e2e/workspace/runs', `${runId}.json`), { force: true })
+  for (const caseId of t18EvidenceCases) rmSync(join('C:/Users/lo2/.dsh/dsh-auto-e2e/workspace/evidence', caseId), { recursive: true, force: true })
+  if (settingsBackup !== null) writeFileSync(SETTINGS_FILE, settingsBackup)
+  else rmSync(SETTINGS_FILE, { force: true })
+}
+assert.equal(JSON.parse((await call('/api/auto-e2e/state')).body).repoRoot, originalRoot, 'settings restored after t18 checks')
 console.log('routes-smoke: OK')
