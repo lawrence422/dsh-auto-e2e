@@ -319,6 +319,8 @@ const originalRoot = JSON.parse((await call('/api/auto-e2e/state')).body).repoRo
 const tempProject = resolve(`D:/work/.tmp/e2e-proj-${process.pid}`)
 const tempProjectData = join(tempProject, '.dsh-auto-e2e')
 const tempCasesDir = join(tempProjectData, 'cases')
+const fiveProject = resolve(`D:/work/.tmp/e2e-proj-five-${process.pid}`)
+const sixProject = resolve(`D:/work/.tmp/e2e-proj-six-${process.pid}`)
 const t18Runs = []
 const t18EvidenceCases = []
 const FIXTURE_URL = 'file:///D:/work/dsh-auto-e2e/test/fixture/page.html'
@@ -380,25 +382,80 @@ try {
   const baselineDetail = String((baselineRun.run.checkResults[0] || {}).detail || '')
   assert.ok(baselineDetail.includes(join(tempProjectData, 'baselines', 'x.png')), `baseline resolves against the chosen project: ${baselineDetail}`)
 
-  // Run All：按列表顺序跑；通过 1、失败 1 → 50% > 30% 且还有剩余用例 → 提前停止，未执行的用例保持原样。
+  // t24：≤5 条用例不提前停止 —— 4 条里失败率 50% 也照常跑完全部。
   const runAll = JSON.parse((await call('/api/auto-e2e/run-all', { method: 'POST', body: {} })).body)
   assert.equal(runAll.ok, true)
   assert.equal(runAll.total, 4)
-  assert.equal(runAll.executed, 2, `stop rule fires at 50% failure: ${JSON.stringify(runAll)}`)
-  assert.equal(runAll.passed, 1)
-  assert.equal(runAll.failed, 1)
-  assert.equal(runAll.stoppedEarly, true, 'stopped early and asks the user')
+  assert.equal(runAll.executed, 4, `≤5 cases run to the end: ${JSON.stringify(runAll)}`)
+  assert.equal(runAll.passed, 2)
+  assert.equal(runAll.failed, 2)
+  assert.equal(runAll.stoppedEarly, false, '≤5 cases never stop early')
+  assert.equal(runAll.stopReason, null, 'no stop reason when the rule cannot fire')
   assert.ok(Math.abs(runAll.failureRate - 0.5) < 1e-9)
   assert.equal(runAll.failureRatio, runAll.failureRate, 'failureRatio mirrors failureRate')
   assert.ok(Math.abs(runAll.failureRatio - 0.5) < 1e-9, 'failureRatio reports the failure ratio')
   assert.equal(runAll.threshold, 0.3, 'threshold reports the 30% stop rule')
-  assert.deepEqual(runAll.runs.map((r) => r.id), ['a-pass', 'b-fail'], 'runs happen in createdAt desc order')
+  assert.deepEqual(runAll.runs.map((r) => r.id), ['a-pass', 'b-fail', 'd-baseline', 'c-later'], 'runs happen in createdAt desc order')
   for (const r of runAll.runs) if (r.runId) t18Runs.push(r.runId)
-  t18EvidenceCases.push('b-fail')
+  t18EvidenceCases.push('b-fail', 'd-baseline')
   const afterAll = JSON.parse((await call('/api/auto-e2e/state')).body)
   const later = afterAll.cases.find((c) => c.id === 'c-later')
-  assert.equal(later.status, '未运行', 'cases not reached by Run All stay untouched')
-  assert.equal(later.lastRunAt, null, 'cases not reached by Run All have no new run')
+  assert.equal(later.status, '通过验证', 'cases after a failed one still run when ≤5 total')
+  assert.ok(later.lastRunAt, 'c-later has a new run')
+
+  // t24：5 条全失败也不暂停（executed=5、stoppedEarly=false、failureRatio=1）。
+  const failSteps = [['open', FIXTURE_URL], ['click', '#does-not-exist']]
+  const mkCases = (dir, list) => {
+    mkdirSync(dir, { recursive: true })
+    for (const [id, steps, created] of list) {
+      writeFileSync(join(dir, `${id}.json`), JSON.stringify({
+        schemaVersion: 1, id, name: id, expect: 'diag', format: 'batch', steps, checks: [], retries: 0,
+        status: '未运行', autoFixDisabled: true, pendingRecompile: false, history: [],
+        createdAt: created, updatedAt: created,
+      }, null, 2) + '\n')
+    }
+  }
+  const fiveCases = Array.from({ length: 5 }, (_, i) => [`f${i}`, failSteps, `2026-12-13T0${5 - i}:00:00.000Z`])
+  mkCases(join(fiveProject, '.dsh-auto-e2e', 'cases'), fiveCases)
+  const sw5 = JSON.parse((await call('/api/auto-e2e/settings', { method: 'POST', body: { repoRoot: fiveProject } })).body)
+  assert.equal(sw5.repoRoot, fiveProject)
+  const runAll5 = JSON.parse((await call('/api/auto-e2e/run-all', { method: 'POST', body: {} })).body)
+  assert.equal(runAll5.total, 5)
+  assert.equal(runAll5.executed, 5, `5 failing cases all run: ${JSON.stringify(runAll5)}`)
+  assert.equal(runAll5.failed, 5)
+  assert.equal(runAll5.stoppedEarly, false, '5 cases never stop early')
+  assert.equal(runAll5.stopReason, null)
+  assert.equal(runAll5.failureRatio, 1, 'failureRatio=1 even though nothing stopped')
+  for (const r of runAll5.runs) {
+    if (r.runId) t18Runs.push(r.runId)
+    t18EvidenceCases.push(r.id)
+  }
+
+  // t24：6 条里失败率 >30%（前两条 1 过 1 失败 = 50%，total=6）→ 提前停止并给出 stopReason。
+  mkCases(join(sixProject, '.dsh-auto-e2e', 'cases'), [
+    ['s-pass', [['open', FIXTURE_URL]], '2026-12-13T06:00:00.000Z'],
+    ['s-fail', failSteps, '2026-12-13T05:00:00.000Z'],
+    ['s-later1', [['open', FIXTURE_URL]], '2026-12-13T04:00:00.000Z'],
+    ['s-later2', [['open', FIXTURE_URL]], '2026-12-13T03:00:00.000Z'],
+    ['s-later3', [['open', FIXTURE_URL]], '2026-12-13T02:00:00.000Z'],
+    ['s-later4', [['open', FIXTURE_URL]], '2026-12-13T01:00:00.000Z'],
+  ])
+  const sw6 = JSON.parse((await call('/api/auto-e2e/settings', { method: 'POST', body: { repoRoot: sixProject } })).body)
+  assert.equal(sw6.repoRoot, sixProject)
+  const runAll6 = JSON.parse((await call('/api/auto-e2e/run-all', { method: 'POST', body: {} })).body)
+  assert.equal(runAll6.total, 6)
+  assert.equal(runAll6.executed, 2, `6 cases stop at 50% failure: ${JSON.stringify(runAll6)}`)
+  assert.equal(runAll6.passed, 1)
+  assert.equal(runAll6.failed, 1)
+  assert.equal(runAll6.stoppedEarly, true, '>5 cases stop early')
+  assert.equal(runAll6.stopReason, 'failure-ratio-exceeded', 'stop reason is explicit')
+  assert.ok(Math.abs(runAll6.failureRatio - 0.5) < 1e-9)
+  assert.equal(runAll6.threshold, 0.3)
+  assert.deepEqual(runAll6.runs.map((r) => r.id), ['s-pass', 's-fail'], 'runs happen in createdAt desc order')
+  for (const r of runAll6.runs) if (r.runId) t18Runs.push(r.runId)
+  t18EvidenceCases.push('s-fail')
+  const afterSix = JSON.parse((await call('/api/auto-e2e/state')).body)
+  assert.equal(afterSix.cases.find((c) => c.id === 's-later1').status, '未运行', 'cases not reached by Run All stay untouched')
 
   // 切回原项目：列表回来，标题映射按项目各自保存。
   const back = JSON.parse((await call('/api/auto-e2e/settings', { method: 'POST', body: { repoRoot: originalRoot } })).body)
@@ -406,6 +463,8 @@ try {
   assert.deepEqual(back.cases.map((c) => c.id), ids, 'switching back restores the original case list')
 } finally {
   rmSync(tempProject, { recursive: true, force: true })
+  rmSync(fiveProject, { recursive: true, force: true })
+  rmSync(sixProject, { recursive: true, force: true })
   for (const runId of t18Runs) rmSync(join('C:/Users/lo2/.dsh/dsh-auto-e2e/workspace/runs', `${runId}.json`), { force: true })
   for (const caseId of t18EvidenceCases) rmSync(join('C:/Users/lo2/.dsh/dsh-auto-e2e/workspace/evidence', caseId), { recursive: true, force: true })
   if (settingsBackup !== null) writeFileSync(SETTINGS_FILE, settingsBackup)

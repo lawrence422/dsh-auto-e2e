@@ -814,14 +814,21 @@ async function runCase(caseId, trigger) {
 }
 
 /**
- * t18: Run All — rerun every case in list order (createdAt desc), one at a
- * time on the same serial queue. Original brief rule: stop and ask the user
- * once the failure ratio exceeds 30% (checked after each finished case, while
- * cases remain). Cases not reached stay untouched (their status is unchanged).
+ * t18/t24: Run All — rerun every case in list order (createdAt desc), one at a
+ * time on the same serial queue. Stop and ask the user once the failure ratio
+ * exceeds 30%, but ONLY when the run has more than 5 cases in total; with ≤5
+ * cases the whole list runs even if every case fails. Cases not reached stay
+ * untouched (their status is unchanged). `stopReason` stays null unless the
+ * early-stop rule actually fired.
  */
 async function runAll(trigger) {
   const cases = loadCases()
-  const summary = { total: cases.length, executed: 0, passed: 0, failed: 0, stoppedEarly: false, failureRate: 0, failureRatio: 0, threshold: 0.3, runs: [] }
+  const summary = {
+    total: cases.length, executed: 0, passed: 0, failed: 0,
+    stoppedEarly: false, stopReason: null,
+    failureRate: 0, failureRatio: 0, threshold: 0.3, minCasesForEarlyStop: 6,
+    runs: [],
+  }
   for (const c of cases) {
     let outcome = STATUS.fail
     let runInfo = null
@@ -846,8 +853,9 @@ async function runAll(trigger) {
       totalMs: typeof runInfo.totalMs === 'number' ? runInfo.totalMs : null,
       error: outcome === STATUS.pass ? null : redact(String((runInfo.failedStep && runInfo.failedStep.error) || runInfo.error || 'a check failed')),
     })
-    if (summary.failureRatio > summary.threshold && summary.executed < cases.length) {
+    if (summary.total > 5 && summary.failureRatio > summary.threshold && summary.executed < cases.length) {
       summary.stoppedEarly = true
+      summary.stopReason = 'failure-ratio-exceeded'
       break
     }
   }

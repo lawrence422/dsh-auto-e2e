@@ -524,3 +524,35 @@ captain 桌面真点截图（已逐张读图）：`D:\work\.tmp\t18c.png`（00:3
 - 观察（非 t22 引入，不阻塞）：`test/t13-f5.mjs` 偶发失败——`homepage-smoke` c3 基线 1262x568 与冷启动偶发截图的 1258x566 尺寸差导致 diff 报 100% mismatch（内容相同）；建议后续给基线检查加尺寸容忍或固定 viewport。
 
 **verdict：pass（t23 复审 t22，冻结字节 455C9106…/26CD8EDE…）。**
+
+## ⑫ t25 复审 t24（Run All 30% 阈值仅 >5 条用例生效；2026-12-15 09:12–09:15，verifier）
+
+### ① 被审字节（与 t24 结单一致）
+
+- `index.js`：`58A2DAC45E8EECE1A0F8273DE9E037C07BE2138A668E99958720594408536E77`
+- `client.js`：`394B7E5725650D162565B6301399919156147E3DF02B236652FE2A8A562819B1`
+- `test/routes-smoke.mjs`：`67CEA8CE87B9A4CF5AB80F7990A6676F9EFA6B30DAC867BBADA86B5A74B418FC`；`test/t12-ui.mjs`：`DCEC4A841F228F2A158DC10A6FD6B2DA347244690BCEBEA8FBA9F46DFC1C12F8`
+
+### ② 实现核对
+
+- `index.js:816-863` runAll：`total = cases.length`（用例总数，不是已执行数）；`failureRatio = failureRate = failed/executed`；初始 `{stoppedEarly:false, stopReason:null, failureRatio:0, threshold:0.3, minCasesForEarlyStop:6}`；停止条件 `summary.total > 5 && summary.failureRatio > summary.threshold && summary.executed < cases.length`（index.js:856），触发时 `stoppedEarly=true`、`stopReason='failure-ratio-exceeded'`，未执行用例不写状态。
+- 失败判定：`outcome = stepsPassed && checksPassed ? 通过验证 : 不通过`（index.js:738-739），不依赖进程 exit code；runAll 用 `result.run.outcome` 统计。
+- 文案：`client.js:725` 按钮 title「按列表顺序重跑全部用例（用例总数超过 5 条且失败率超过 30% 时提前停止并询问）」；`client.js:587-590` 结果文案「已重跑 executed/total 条…失败率 N% 超过 30%（仅当用例总数超过 5 条时才会提前停止），已提前停止——请先确认失败的用例，再决定是否继续重跑」。与实现一致。
+- 测试：`routes-smoke.mjs:385-458` 覆盖 4 条 50% 失败照常跑完（executed=4、stopReason=null、c-later 通过验证）、5 条全失败不暂停（executed=5、failureRatio=1）、6 条 1 过 1 败在第 2 条后停（executed=2、stoppedEarly=true、stopReason='failure-ratio-exceeded'、后续保持「未运行」）；`t12-ui.mjs:183,392-396` mock total=6/executed=2 并断言文案与按钮 title。
+
+### ③ 独立边界验证（`D:\work\.tmp\t25-review.mjs`，exit 0）
+
+- S1：5 条全失败真实路由跑 → `total=5 executed=5 passed=0 failed=5 stoppedEarly=false stopReason=null failureRatio=1 failureRate=1 threshold=0.3 minCasesForEarlyStop=6`。
+- S2：7 条（3 过 4 败，倒序 p1,p2,p3,ff1..ff4）→ 执行到第 5 条后失败率 2/5=0.4>0.3 停止：`executed=5 passed=3 failed=2 stoppedEarly=true stopReason='failure-ratio-exceeded' failureRatio=failureRate=0.4`，ff3/ff4 保持「未运行」。
+- S3：6 条首条失败 → `executed=1 failed=1 stoppedEarly=true failureRatio=1 stopReason='failure-ratio-exceeded'`（total=6>5 立即触发）。
+- 测试后 settings.json 已恢复 `{"repoRoot":"D:\\work","titles":{}}`；临时项目、运行记录、证据已清理。
+
+### ④ 回归（fixture 4517=200）
+
+`node --check index.js`、`node --check client.js` exit 0；`client-smoke`、`routes-smoke`、`run-selftest`、`verify-secret-keep`、`t9-review`、`t7-review`、`t12-ui`、`t17-review` 在 t24 字节上全部 exit 0（日志 `D:\work\.tmp\t25-*.log`）。
+
+### ⑤ 说明
+
+verifier 本机无桌面自动化工具，未亲自真点；t24 结单未附桌面真点证据（本轮仅文案/逻辑变更），UI 文案由 t12-ui 逻辑渲染断言覆盖，待 captain 桌面复验。t24 改动尚未 commit（captain 言明等 t25 pass + 桌面真点后提交）。
+
+**verdict：pass（t25 复审 t24，字节 58A2DAC4…/394B7E57…）。**

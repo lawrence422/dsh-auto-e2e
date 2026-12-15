@@ -575,7 +575,8 @@ window.__ModuleLoader__.load({
       }, [refresh])
 
       // Run All: rerun every case in list order (host serializes them and stops
-      // once the failure ratio exceeds 30%, asking the user to review first).
+      // once the failure ratio exceeds 30%, but only when the run has more than
+      // 5 cases in total; asking the user to review first).
       const runAll = useCallback(async () => {
         setRunningAll(true)
         setError(null)
@@ -585,7 +586,7 @@ window.__ModuleLoader__.load({
           await refresh()
           const parts = [`已重跑 ${result.executed}/${result.total} 条：通过 ${result.passed}，失败 ${result.failed}`]
           if (result.stoppedEarly) {
-            parts.push(`失败率 ${Math.round((Number(result.failureRate) || 0) * 100)}% 超过 30%，已提前停止——请先确认失败的用例，再决定是否继续重跑`)
+            parts.push(`失败率 ${Math.round((Number(result.failureRate) || 0) * 100)}% 超过 30%（仅当用例总数超过 5 条时才会提前停止），已提前停止——请先确认失败的用例，再决定是否继续重跑`)
           }
           setRunAllMessage(parts.join('；'))
         } catch (e) {
@@ -721,7 +722,7 @@ window.__ModuleLoader__.load({
             h('button', {
               style: S.runBtn(runningAll || !state || count === 0),
               disabled: runningAll || !state || count === 0 || runningId !== null,
-              'data-e2e-run-all': '', title: '按列表顺序重跑全部用例（失败率超过 30% 会停下询问）',
+              'data-e2e-run-all': '', title: '按列表顺序重跑全部用例（用例总数超过 5 条且失败率超过 30% 时提前停止并询问）',
               onClick: runAll,
             }, runningAll ? 'Run All 中…' : 'Run All ▷'),
           ),

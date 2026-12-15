@@ -180,7 +180,7 @@ globalThis.fetch = async (url, options = {}) => {
   const json = (payload) => ({ ok: true, json: async () => payload })
   if (url.includes('run-all')) {
     runAllCalls += 1
-    return json({ ok: true, total: 2, executed: 2, passed: 1, failed: 1, stoppedEarly: true, failureRate: 0.5, runs: [] })
+    return json({ ok: true, total: 6, executed: 2, passed: 1, failed: 1, stoppedEarly: true, stopReason: 'failure-ratio-exceeded', failureRate: 0.5, failureRatio: 0.5, threshold: 0.3, runs: [] })
   }
   if (url.includes('settings')) {
     savedSettings.push(body)
@@ -389,8 +389,11 @@ const caseListIndex = JSON.stringify(tree).indexOf('data-e2e-case-list')
 assert.ok(runAllIndex >= 0 && caseListIndex > runAllIndex, 'Run All bar renders above the case list')
 await act(runAllBtn[0].props.onClick)
 assert.equal(runAllCalls, 1, 'Run All POSTs /run-all')
-assert.ok(textOf(tree).includes('已重跑 2/2 条：通过 1，失败 1'), 'Run All shows its summary')
+assert.ok(textOf(tree).includes('已重跑 2/6 条：通过 1，失败 1'), 'Run All shows its summary')
 assert.ok(textOf(tree).includes('超过 30%'), 'Run All surfaces the >30% stop rule')
+assert.ok(textOf(tree).includes('用例总数超过 5 条'), 'Run All result text states the >5 case rule')
+const runAllTitle = findOne((node) => node.props && node.props['data-e2e-run-all'] !== undefined).props.title
+assert.ok(runAllTitle.includes('用例总数超过 5 条'), 'Run All button title states the >5 case rule')
 
 // 12) t18：标题下方显示当前项目位置，可切换到其它项目并持久化
 assert.equal(textOf(findOne((node) => node.props && 'data-e2e-project-path' in node.props)), 'D:/work', 'current project path shown')
