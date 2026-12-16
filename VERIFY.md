@@ -629,3 +629,34 @@ verifier 本机无桌面自动化工具，未亲自真点；t24 结单未附桌�
 - F5（低/文档-实现不一致）：`DESIGN.md:184` 仍写「`secret` 由用户行内**勾选**决定（默认按 `KEY` 名正则 `/(PASSWORD|SECRET|TOKEN)/i` 推断）；勾选隐藏后…**取消隐藏**且值为空时自动调 `reveal`」——t28 后已无勾选，新行默认 `secret:false`（`client.js:330`、`t12-ui:524-537`），`DESIGN.md:275` 才是当前准确描述。t27 的 F1/F2/F4 已随 DESIGN 07F4BC00 修复，F3 已随 index BB236146 修复，O1（提示词仅存储、无自动修复流程）仍成立。
 
 **verdict：pass（t29 复审 t28 + t27 文档/提示词修复，字节如上；真实 DSH 桌面点击由 captain 复验）。**
+
+---
+
+## ⑩ expect 点击编辑 + 保存调用模型优化 steps/checks（2026-12-16）
+
+### ⑩1 字节（本轮，dev 态）
+- `index.js` = `7F5573996F41A3C6B10128E7BAEC51F87705072DEF1AAA6BC5B752F8A0586EA8`（68763B）
+- `client.js` = `2579F87CD93D79BC5C71DBB9BDCA1087200FC7D429EBB084777AB9B144C2823E`（47343B）
+- `test/recompile-smoke.mjs` = `69D7FF38548B2396707C2A40BEC201665D36E8ED5B1FF4EB6F13651470CC69A7`
+
+### ⑩2 实现要点
+- 新增 `POST /api/auto-e2e/recompile`（loopback 限制）：校验 id/expect 非空且 ≤8000 → 先保存 expect（`pendingRecompile=true`）→ 用插件当前提示词（自定义或默认）+ 本轮 JSON 输出规则，调用 `ctx.llm.stream`（`ctx.agentDefaultModel.currentSelection()` 的 provider/model/reasoningEffort，单轮无工具，120s 超时，AcabortController）→ 解析/校验 `{steps, checks}`（三类 kind、非空、缺 id 补齐、重复 id 加 `_N`）→ 成功写回 steps/checks、`status=未运行`、`pendingRecompile=false`；模型失败（抛错/非法 JSON/finish=error/aborted/无 finish/校验失败）返回 200 `{ok:true, saved:true, recompiled:false, warning}`，expect 已保存、旧 steps/checks 保留、`pendingRecompile=true`。
+- 面板详情：`expect` 非编辑态点击/回车进入编辑（textarea + 同一行最右保存按钮）；未保存失焦/ Esc 恢复原值；空值拒存并提示「expect 不能为空」；保存中按钮「优化中…」；成功/失败/warning 提示文案；`readOnly` while saving 防止失焦误取消。
+- 测试更新：`routes-smoke`/`repro-vars2`/`t17-review` 路由数 9→10；新增 `recompile-smoke.mjs`（临时 DSH_HOME/DSH_AUTO_E2E_ROOT + 自定义 prompt marker + 假 ctx/llm，覆盖成功/抛错/非法 JSON/finish=error/400/404）。
+
+### ⑩3 命令与输出（2026-12-16 22:40，串行执行）
+- `node --check index.js`、`node --check client.js` OK
+- `node test/recompile-smoke.mjs` → `recompile-smoke: OK`
+- `node test/routes-smoke.mjs` → OK（routes 10 条；case 用例跑通/预期失败）
+- `node test/t12-ui.mjs` → `t12-ui(逻辑检查，非真实UI): OK`
+- `node test/client-smoke.mjs` → OK
+- `node test\repro-vars2.mjs` → `OK t16: ...`（先修了第 15 行路由数 10）
+- `node test\t17-review.mjs` → `OK t17: ...`（先修了第 16 行 byPath.size=10）
+- `node test\verify-secret-keep.mjs` → OK（evidence…）
+- `node test\t9-review.mjs` → OK
+- `node test\t7-review.mjs` → OK
+- `node test\run-selftest.mjs` → homepage-smoke 通过验证（durationMs≈386ms/4.19s 冷启动等，随环境）
+- 说明：测试脚本会改本机 store/用例并恢复；`run-selftest` 后 homepage-smoke 状态为通过验证。
+
+### ⑩4 真实桌面端复验
+- 待做（host index.js 改动需 DSH 重启；client.js 改动需 Ctrl+R 重载）：重启后打开 Auto E2E → 展开用例 → 点击 expect 编辑 → 失焦恢复 / 保存触发真实模型调用 → steps/checks 更新与提示文案；同时确认真实模型调用（当前默认模型）可用或在 UI 显示错误原因。

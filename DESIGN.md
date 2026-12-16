@@ -264,11 +264,11 @@
 - 禁用态：`autoFixDisabled = true` 时行尾显示「自动修复已关闭」小标记。
 
 **② 用例详情**
-- 头部：`expect` 原文 / 状态 / 最近耗时 / 重试次数。
+- 头部：`expect` 原文（**点击或回车进入编辑**）/ 状态 / 最近耗时 / 重试次数。编辑态同一行最右侧有**保存**按钮；未点保存失焦或按 Esc 恢复原 `expect`；空 `expect` 拒绝保存；保存调用 `POST /api/auto-e2e/recompile`。保存后显示提示：成功「已保存 expect，并已调用模型按提示词优化 steps 与 checks」；模型失败显示「expect 已保存，但模型优化未完成：…」。
 - 中段：`steps` 只读展示（带序号）+ `checks` 列表（每条对/错）。
 - 证据区：最近一次运行的失败步 + `error` 原文 + 截图 + 原始 `batch.json` 折叠。
 - 历史：`history[]` 时间线（含「agent 修复」条目及其原因）。
-- 操作：`Run` / `编辑 expect` / `关闭自动修复` / `查看 diff`（Q4）。
+- 操作：`Run` / 点击 `expect` 编辑并保存（触发模型优化 steps+checks）/ `关闭自动修复` / `查看 diff`（Q4）。
 
 **③ 环境变量页（tab 文案：环境变量）**
 - 环境维度（t16）：环境下拉（`default/dev/test` + 自建）+「新建环境 / 删除环境」；**内联输入框 + 二次确认**，不用 `window.prompt`（Electron 里它返回空串，会导致“点了没反应”）。`default` 禁删；每个环境一套变量；切换即 `setActive`；Run 注入当前环境，用例可写 `"env": "dev"` 覆盖。
@@ -352,11 +352,11 @@ totalMs    = 用户实际等待的墙钟（t0 → checks + 收尾证据都结束
 
 ## 6. 二期契约（本期不实现，先把形状写死）
 
-### 6.1 expect → checks 编译
-- 输入：`expect` 文本 + 当前页面可达性（供 agent 判断 selector/接口）。
-- 输出：`checks[]`（三类）+ 必要时 `steps` 补充。
-- 单条执行：写用例时一次调用。
-- **批量重编译**：用户改 N 条 expect 点保存 → 一次模型调用批量出 checks；失败项回滚并保持 `pendingRecompile=true`。
+### 6.1 expect → checks 编译（2026-12-16：单条保存即编译已落地，见 §4 ②/§9）
+- 输入：`expect` 文本 + 用例旧 `steps` / 旧 `checks` + 环境变量名（不传明文值）+ 当前环境名；system = 插件当前提示词（自定义或默认）+ 本轮附加 JSON 输出规则。
+- 输出：`{steps, checks}`（三类 checks：dom_text/network/screenshot）+ 必要时 steps 补充；经 `parseCompiledOutput`/`validateCompiled` 校验（非法整单拒绝，旧 steps/checks 不动）。
+- 单条执行：用户编辑 `expect` 点保存 → 一次模型调用（`ctx.llm.stream`，当前默认模型/effort，单轮无工具，120s 超时）；成功后以 `pendingRecompile=false`、`status=未运行` 写回并刷新列表/详情；失败时保留旧 steps/checks、`expect` 已保存、`pendingRecompile=true`、返回 warning 不抛错。
+- **批量重编译**：仍属未实现（用户改 N 条 expect 批量一次调用 + 失败项回滚）。
 
 ### 6.2 失败修复闭环（Q17/Q19/Q20/Q21）
 - 触发：增量自动跑失败 且 `autoFixDisabled=false` 且 TS 已批准（若 ts）。
@@ -419,5 +419,6 @@ totalMs    = 用户实际等待的墙钟（t0 → checks + 收尾证据都结束
 - **coldStart（t6 修正）**：`!browserWarm || 首个 batch batchMs ≥ 2500ms`；`browserWarm` 是本进程内是否已连过浏览器的标志。
 - **证据**：失败时 `evidence/<caseId>/<runId>/` 下 `batch.json`（原始 stdout/items/stderr）+ `failure.png`（现场截图）+ `run.json`。
 - **密码永不回显**：明文只存 `~/.dsh/dsh-auto-e2e/workspace/secrets.json`（写入时 0600），面板/接口只回 key 与 `••••••`；实测全目录 grep 仅 secrets.json 命中。
-- **Run All、expect→checks 编译、agent 自动修复、bug 关联**仍属二期，面板 Run All 按钮置灰并标注。
+- **批量 expect 重编译、agent 自动修复、bug 关联**仍属二期；Run All 与单条 `expect` 保存→模型编译/优化 steps+checks 已实现（2026-12-16，见 §4 ②/§6.1：`POST /api/auto-e2e/recompile`，`ctx.llm.stream` + `ctx.agentDefaultModel.currentSelection()`，单轮无工具、120s 超时、输出 JSON 校验后写回）。
+- **路由 10 条**（2026-12-16）：在 9 条基础上新增 `POST /api/auto-e2e/recompile`（仅 loopback；`expect` ≤ 8000 字；模型失败返回 200 + `warning`，expect 已保存、旧 steps/checks 保留、`pendingRecompile=true`）。`recompile-smoke.mjs` 覆盖成功/抛错/非法 JSON/finish=error/400/404 六条路径。
 - **装载时机**：bundle 在 DSH 启动时合并 patch，装完必须重启 DSH 才会出现左栏图标（运行中的进程内看不到新 bundle，`plugin_manager` 会报 `unknown-plugin`）。

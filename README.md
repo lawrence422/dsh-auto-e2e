@@ -12,7 +12,7 @@ DeepSeek Harness 插件：给 agent 装上一条**确定性 E2E 闭环**。
 - agent-browser 每条命令都是一次进程 + 模型往返，编译/回归慢到不可接受。
 - 修过的 bug 没有回归网，下次改动容易复发。
 
-插件把 E2E 变成插件内的一等公民：**用例列表（按创建时间倒序）、单条 Run、Run All、三类机器断言、环境变量、可定制的 AI 编写规范提示词**。
+插件把 E2E 变成插件内的一等公民：**用例列表（按创建时间倒序）、单条 Run、Run All、三类机器断言、环境变量、可定制的 AI 编写规范提示词、expect 点击编辑并由模型优化 steps/checks**。
 
 ## 功能
 
@@ -23,6 +23,7 @@ DeepSeek Harness 插件：给 agent 装上一条**确定性 E2E 闭环**。
 - 用例列表**按创建时间倒序**；显示状态（未运行 / 通过验证 / 不通过）、耗时、步数/检查数、`bugRefs`。
 - 单条 **Run**；顶部 **Run All** 按列表顺序串行重跑全部（用例总数超过 5 条且失败率超过 30% 时提前停止并提示）。
 - 展开用例详情：步骤、每项检查结果、失败步骤/原因、失败截图证据。
+- 详情里的 `expect` **点击即可编辑**，同一行最右侧有**保存**按钮；未保存（失焦/Esc）恢复原值；保存后插件先用你的提示词调用当前默认模型重写该用例的 `steps` 与 `checks`，校验通过后写回并刷新（状态回到「未运行」）；模型失败时 `expect` 已保存、旧 steps/checks 保留并显示失败原因。
 
 ### 零模型执行
 
@@ -55,7 +56,7 @@ DeepSeek Harness 插件：给 agent 装上一条**确定性 E2E 闭环**。
 ### 当前未实现（写在明处）
 
 - 失败后自动 `agent.followup` 唤起会话 agent 自动修复脚本/代码的闭环**尚未接线**（字段 `autoFixDisabled` / `bugRefs` / `history` 已预留，提示词与运行记录已就绪）；当前由人或 AI 读取失败记录后修改用例并重跑。
-- `expect → checks` 自动编译、批量重编译、TS 用例、bug↔用例自动关联属于二期设计（见 `DESIGN.md`）。
+- 批量 expect 重编译、TS 用例、bug↔用例自动关联属于二期设计（见 `DESIGN.md`）；单条 `expect` 保存→模型优化 steps/checks 已实现（`POST /api/auto-e2e/recompile`）。
 
 ## 性能
 
@@ -126,7 +127,8 @@ cd "$env:USERPROFILE\dsh-auto-e2e"; git pull
 2. 在「用例」标签页点单条 **Run** 或右上角 **Run All**；列表实时显示状态/耗时/失败原因，展开可看检查明细与失败截图。
 3. 打开「环境变量」标签页：新建环境、添加变量（如 `BASE_URL`、`E2E_USER`、`E2E_PASSWORD`），用眼睛按钮控制掩码，**保存**后生效；可「导出 .env」到本机（明文，注意保管）。
 4. 用例失败时：把展开的失败步骤/检查结果/截图给 agent（或自己看），修复代码或用例脚本后重新 Run；修过的 bug 建议沉淀成一条新用例，防止回归。
-5. 「提示词」标签页可改默认规范（保存）、恢复默认、复制给 AI 使用；提示词全局保存在本机。
+5. 想改写验收标准时，展开用例点 `expect` 直接编辑，点同一行最右侧的**保存**：插件会用你在「提示词」页保存的规范调用当前默认模型，自动优化下方的 `steps` 与 `checks` 并写回用例。
+6. 「提示词」标签页可改默认规范（保存）、恢复默认、复制给 AI 使用；提示词全局保存在本机。
 
 ## 结构
 
@@ -134,7 +136,7 @@ cd "$env:USERPROFILE\dsh-auto-e2e"; git pull
 - `client.js` — web 面板：用例列表 / 详情 / Run 控制 / 环境变量（眼睛切换）/ 提示词
 - `cordis.patch.yml` — 插件补丁（client 入口 + 图标）
 - `package.json`、`icon.svg`
-- `test/` — 自测脚本（client-smoke、routes-smoke、run-selftest、t7/t9/t12/t17 复审、verify-secret-keep、ui-real、fixture 等）
+- `test/` — 自测脚本（client-smoke、routes-smoke、run-selftest、recompile-smoke、t7/t9/t12/t17 复审、verify-secret-keep、ui-real、fixture 等）
 - `DESIGN.md` / `FACTS.md` / `VERIFY.md` — 设计决策、实测事实、验收证据
 
 ## 开发与自测
@@ -146,6 +148,7 @@ node --check client.js
 node test/client-smoke.mjs
 node test/routes-smoke.mjs
 node test/run-selftest.mjs
+node test/recompile-smoke.mjs
 node test/verify-secret-keep.mjs
 node test/t9-review.mjs
 node test/t7-review.mjs

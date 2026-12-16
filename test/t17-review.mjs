@@ -13,7 +13,7 @@ const ctx = {
 }
 apply(ctx)
 const byPath = new Map(routes.map((r) => [r.path, r]))
-assert.equal(byPath.size, 9) // t18 added /settings and /run-all; t26 added /prompt
+assert.equal(byPath.size, 10) // t18 added /settings and /run-all; t26 added /prompt; t30 added /recompile
 
 function call(path, { method = 'GET', query = '', body = null } = {}) {
   const route = byPath.get(path)

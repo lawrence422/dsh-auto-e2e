@@ -16,8 +16,8 @@ const ctx = {
 apply(ctx)
 const byPath = new Map(routes.map((r) => [r.path, r]))
 console.log('routes:', routes.map((r) => r.path).join(', '))
-// 9 routes：variables/prompt 的 GET/POST 按 method 合并在同一路径上；t18 新增 settings/run-all；t26 新增 prompt。
-assert.equal(routes.length, 9)
+// 10 routes：variables/prompt 的 GET/POST 按 method 合并在同一路径上；t18 新增 settings/run-all；t26 新增 prompt；本轮新增 recompile（保存 expect 并调用模型）。
+assert.equal(routes.length, 10)
 
 function call(path, { method = 'GET', query = '', body = null } = {}) {
   const route = byPath.get(path)

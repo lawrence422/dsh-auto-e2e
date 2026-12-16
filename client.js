@@ -163,13 +163,73 @@ window.__ModuleLoader__.load({
       return h('span', { style: S.dot(meta.color), title: meta.label })
     }
 
-    function DetailInline({ detail }) {
+    function DetailInline({ detail, onSaveExpect }) {
       const c = detail.case
       const run = detail.latestRun
+      const [editing, setEditing] = useState(false)
+      const [draft, setDraft] = useState('')
+      const [saving, setSaving] = useState(false)
+      const [note, setNote] = useState(null)
+      const [noteError, setNoteError] = useState(null)
+      const startEdit = () => {
+        if (saving) return
+        setDraft(c.expect || '')
+        setNote(null)
+        setNoteError(null)
+        setEditing(true)
+      }
+      const cancelEdit = () => {
+        if (saving) return
+        setEditing(false)
+        setDraft('')
+      }
+      const saveExpect = async () => {
+        const text = draft.trim()
+        if (!text) { setNoteError('expect 不能为空'); return }
+        setSaving(true)
+        setNote(null)
+        setNoteError(null)
+        try {
+          const result = await onSaveExpect(c.id, text)
+          setEditing(false)
+          setDraft('')
+          if (result && result.warning) setNoteError(`expect 已保存，但模型优化未完成：${result.warning}`)
+          else setNote('已保存 expect，并已调用模型按提示词优化 steps 与 checks')
+        } catch (e) {
+          setNoteError(String(e && e.message || e))
+        } finally {
+          setSaving(false)
+        }
+      }
       return h('div', { style: S.inline, 'data-e2e-detail': c.id },
-        h('div', { style: S.block },
+        h('div', { style: S.block, 'data-e2e-expect-block': c.id },
           h('div', { style: S.label }, 'expect（人写的需求）'),
-          h('div', { style: S.pre }, c.expect || '—'),
+          editing
+            ? h('div', { style: { display: 'flex', gap: 8, alignItems: 'flex-start' } },
+              h('textarea', {
+                style: { ...S.pre, flex: 1, minWidth: 0, minHeight: 64, resize: 'vertical', boxSizing: 'border-box', fontFamily: 'inherit', color: 'inherit', border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.45))', cursor: 'text' },
+                value: draft, autoFocus: true, readOnly: saving, 'data-e2e-expect-input': c.id,
+                onChange: (e) => setDraft(e.target.value),
+                onBlur: () => { if (!saving) cancelEdit() },
+                onKeyDown: (e) => {
+                  if (e.key === 'Escape') { e.preventDefault(); cancelEdit() }
+                },
+              }),
+              h('button', {
+                style: { ...S.btn, flex: 'none', opacity: saving ? 0.55 : 1, cursor: saving ? 'progress' : 'pointer' },
+                disabled: saving, 'data-e2e-expect-save': c.id,
+                onMouseDown: (e) => e.preventDefault(),
+                onClick: () => { saveExpect() },
+              }, saving ? '优化中…' : '保存'),
+            )
+            : h('div', {
+              style: { ...S.pre, cursor: saving ? 'progress' : 'text' }, role: 'button', tabIndex: 0,
+              title: '点击编辑 expect', 'data-e2e-expect': c.id,
+              onClick: startEdit,
+              onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); startEdit() } },
+            }, c.expect || '点击编辑 expect'),
+          note ? h('div', { style: { fontSize: 11.5, marginTop: 5, color: '#2e7d32' }, 'data-e2e-expect-note': '' }, note) : null,
+          noteError ? h('div', { style: { fontSize: 11.5, marginTop: 5, color: '#ff4d4f' }, 'data-e2e-expect-error': '' }, noteError) : null,
         ),
         h('div', { style: S.block },
           h('div', { style: S.label }, `steps（${(c.steps || []).length}）`),
@@ -211,7 +271,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function CaseRow({ item, expanded, detail, running, onToggle, onRun }) {
+    function CaseRow({ item, expanded, detail, running, onToggle, onRun, onSaveExpect }) {
       return h('div', { 'data-e2e-case-row': item.id },
         h('div', {
           style: S.row(running, expanded), role: 'button', 'data-e2e-case-toggle': item.id,
@@ -237,13 +297,13 @@ window.__ModuleLoader__.load({
         ),
         expanded
           ? (detail
-            ? h(DetailInline, { detail })
+            ? h(DetailInline, { detail, onSaveExpect })
             : h('div', { style: S.hint }, '加载详情…'))
           : null,
       )
     }
 
-    function CasesTab({ state, runningId, expandedId, details, onToggle, onRun }) {
+    function CasesTab({ state, runningId, expandedId, details, onToggle, onRun, onSaveExpect }) {
       if (!state) return h('div', { style: { opacity: 0.6 } }, '加载中…')
       if (!state.cases || state.cases.length === 0) {
         return h('div', { style: { opacity: 0.6, lineHeight: 1.7 } },
@@ -252,7 +312,7 @@ window.__ModuleLoader__.load({
       return h('div', { 'data-e2e-case-list': '' },
         state.cases.map((c) => h(CaseRow, {
           key: c.id, item: c, expanded: expandedId === c.id, detail: details[c.id] || null,
-          running: runningId === c.id, onToggle, onRun,
+          running: runningId === c.id, onToggle, onRun, onSaveExpect,
         })),
       )
     }
@@ -658,6 +718,13 @@ window.__ModuleLoader__.load({
         })
       }, [])
 
+      const saveExpect = useCallback(async (id, expect) => {
+        const result = await apiPost('recompile', { id, expect })
+        await loadDetail(id)
+        await refresh()
+        return result
+      }, [loadDetail, refresh])
+
       // Lazy detail fetch when a row expands (and no cached copy yet).
       useEffect(() => {
         if (expandedId && details[expandedId] === undefined) loadDetail(expandedId)
@@ -839,7 +906,7 @@ window.__ModuleLoader__.load({
           // unsaved variable draft and its error survive a tab switch.
           h('div', { key: 'cases-view', style: tab === 'cases' ? undefined : { display: 'none' } },
             h(CasesTab, {
-              state, runningId, expandedId, details, onToggle: toggleCase, onRun: run,
+              state, runningId, expandedId, details, onToggle: toggleCase, onRun: run, onSaveExpect: saveExpect,
             }),
           ),
           h('div', { key: 'vars-view', style: tab === 'vars' ? undefined : { display: 'none' } },

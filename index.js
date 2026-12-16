@@ -17,7 +17,7 @@ import { homedir } from 'node:os'
 import { randomBytes } from 'node:crypto'
 
 export const name = 'auto-e2e'
-export const inject = ['webServer']
+export const inject = ['webServer', 'llm', 'agentDefaultModel']
 
 const API = '/api/auto-e2e'
 const DEFAULT_TIMEOUT_MS = 60_000
@@ -50,6 +50,8 @@ const SECRET_KEY_RE = /(PASSWORD|SECRET|TOKEN)/i
 const STORE_FILE = join(LOCAL_ROOT, 'variables.json')
 const PROMPT_FILE = join(LOCAL_ROOT, 'prompt.json')
 const PROMPT_MAX = 30_000
+const EXPECT_MAX = 8_000
+const RECOMPILE_TIMEOUT_MS = 120_000
 
 // t26: default prompt shipped with the plugin. It teaches the DSH model how to
 // author and keep E2E cases that replay with zero model calls. Users can edit
@@ -181,6 +183,145 @@ function loadPrompt() {
 
 function savePrompt(prompt) {
   writeJson(PROMPT_FILE, { prompt: String(prompt || '') })
+}
+
+// --------------------------------------------------- expect → model recompile
+// Saving an edited expect calls the model once with the (editable) prompt and
+// asks for a JSON rewrite of steps+checks. No tools are offered: the one-shot
+// answer is parsed, validated, and only then written back into the case file.
+
+function stripCodeFence(text) {
+  const t = String(text || '').trim()
+  const fenced = t.match(/```(?:json)?\s*([\s\S]*?)```/i)
+  return fenced ? fenced[1].trim() : t
+}
+
+function parseCompiledOutput(text) {
+  const raw = stripCodeFence(text)
+  if (!raw) throw new Error('模型返回为空')
+  const start = raw.indexOf('{')
+  const end = raw.lastIndexOf('}')
+  if (start < 0 || end <= start) throw new Error('模型返回不是 JSON 对象')
+  try {
+    return JSON.parse(raw.slice(start, end + 1))
+  } catch (error) {
+    throw new Error(`模型返回的 JSON 无法解析：${error.message}`)
+  }
+}
+
+function validateCompiled(steps, checks) {
+  if (!Array.isArray(steps) || steps.length === 0) throw new Error('模型返回的 steps 缺失或为空')
+  const outSteps = steps.map((step, index) => {
+    if (!Array.isArray(step) || step.length === 0) throw new Error(`steps[${index}] 不是非空命令数组`)
+    const argv = step.map((part) => String(part))
+    if (argv.some((part) => part === '')) throw new Error(`steps[${index}] 含空参数`)
+    return argv
+  })
+  if (!Array.isArray(checks) || checks.length === 0) throw new Error('模型返回的 checks 缺失或为空')
+  const seen = new Set()
+  const outChecks = checks.map((check, index) => {
+    if (!check || typeof check !== 'object' || Array.isArray(check)) throw new Error(`checks[${index}] 不是对象`)
+    const kind = check.kind
+    if (!['dom_text', 'network', 'screenshot'].includes(kind)) {
+      throw new Error(`checks[${index}] kind 非法：${JSON.stringify(kind)}`)
+    }
+    const spec = check.spec && typeof check.spec === 'object' && !Array.isArray(check.spec) ? { ...check.spec } : {}
+    if (kind === 'dom_text' && (typeof spec.text !== 'string' || spec.text.trim() === '')) {
+      throw new Error(`checks[${index}] dom_text 缺少 spec.text`)
+    }
+    if (kind === 'network' && (typeof spec.url !== 'string' || spec.url.trim() === '')) {
+      throw new Error(`checks[${index}] network 缺少 spec.url`)
+    }
+    if (kind === 'screenshot' && (typeof spec.baseline !== 'string' || spec.baseline.trim() === '')) {
+      throw new Error(`checks[${index}] screenshot 缺少 spec.baseline`)
+    }
+    let id = typeof check.id === 'string' && check.id.trim() !== '' ? check.id.trim() : `c${index + 1}`
+    while (seen.has(id)) id = `${id}_${index + 1}`
+    seen.add(id)
+    const out = { id, kind, spec }
+    if (kind === 'dom_text' && check.step !== undefined && check.step !== null && check.step !== '') out.step = check.step
+    return out
+  })
+  return { steps: outSteps, checks: outChecks }
+}
+
+function recompileModelSelection(ctx) {
+  const llmService = ctx && ctx.llm
+  if (!llmService || typeof llmService.stream !== 'function') throw new Error('当前 DSH 未提供 llm 服务，无法调用模型')
+  let sel = null
+  try {
+    sel = ctx.agentDefaultModel && typeof ctx.agentDefaultModel.currentSelection === 'function'
+      ? ctx.agentDefaultModel.currentSelection()
+      : null
+  } catch { sel = null }
+  if (!sel || typeof sel.provider !== 'string' || typeof sel.model !== 'string' || !sel.provider || !sel.model) {
+    throw new Error('未找到当前默认模型，请先在 DSH 中选择模型')
+  }
+  return { provider: sel.provider, model: sel.model, ...(sel.reasoningEffort ? { reasoningEffort: sel.reasoningEffort } : {}) }
+}
+
+async function optimizeCaseWithModel(ctx, caseData) {
+  const selection = recompileModelSelection(ctx)
+  const promptInfo = loadPrompt()
+  const { env: envName, vars, secrets } = loadVariables()
+  const system = [
+    promptInfo.prompt,
+    '',
+    '【本轮附加任务：只输出 JSON】',
+    '用户刚修改了下面这条用例的 expect。请只重写该用例的 steps 与 checks，使其满足新的 expect，并符合上面的全部规范。',
+    '这是单轮纯文本调用：你没有任何工具，不能执行命令，也不要回复解释或 markdown 代码围栏。',
+    '只输出一个 JSON 对象，结构：{"steps": [[...],[...]], "checks": [{"id":"c1","kind":"dom_text","step":1,"spec":{...}}, ...]}',
+    '要求：steps 至少 1 条；checks 至少 1 条；dom_text 的 step 必须对应 steps 中同一条 wait --text 步骤的索引；不要改动用例 id/name/expect。',
+  ].join('\n')
+  const user = [
+    '用例 id: ' + caseData.id,
+    '用例名称: ' + (caseData.name || ''),
+    '新的 expect（用户需求）:',
+    String(caseData.expect || ''),
+    '',
+    '旧 steps:',
+    JSON.stringify(caseData.steps || [], null, 2),
+    '',
+    '旧 checks:',
+    JSON.stringify(caseData.checks || [], null, 2),
+    '',
+    '可用的环境变量名（注入时使用 ${KEY} 占位，不要写值）: ' + [...Object.keys(vars), ...Object.keys(secrets)].join(', '),
+    '当前环境: ' + envName,
+  ].join('\n')
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), RECOMPILE_TIMEOUT_MS)
+  let text = ''
+  let finishKind = null
+  let failure = null
+  try {
+    const stream = ctx.llm.stream({
+      provider: selection.provider,
+      model: selection.model,
+      ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
+      system,
+      messages: [{ role: 'user', content: [{ type: 'text', text: user }] }],
+      signal: controller.signal,
+    })
+    for await (const chunk of stream) {
+      if (!chunk || typeof chunk !== 'object') continue
+      if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
+      else if (chunk.type === 'finish') {
+        finishKind = chunk.reason && chunk.reason.kind
+        if (finishKind === 'error' || finishKind === 'aborted') failure = chunk.reason.failure || null
+      }
+    }
+  } catch (error) {
+    throw new Error('模型调用失败：' + String(error && error.message || error))
+  } finally {
+    clearTimeout(timer)
+  }
+  if (failure) throw new Error('模型调用失败：' + String(failure.message || failure.code || failure.kind || finishKind))
+  if (finishKind === 'aborted') throw new Error('模型调用已中止')
+  if (finishKind && finishKind !== 'stop') throw new Error(`模型未正常结束（${finishKind}），请重试或缩短 expect`)
+  if (!finishKind) throw new Error('模型流未返回完成标记')
+  const parsed = parseCompiledOutput(text)
+  const compiled = validateCompiled(parsed.steps, parsed.checks)
+  return { ...compiled, model: `${selection.provider}/${selection.model}` }
 }
 
 function casesDir() { return join(repoRoot(), '.dsh-auto-e2e', 'cases') }
@@ -1093,7 +1234,7 @@ function handleEnvAction(res, store, body) {
   return sendJson(res, 200, variablesPayload(store.activeEnv))
 }
 
-function buildRoutes(logger) {
+function buildRoutes(logger, ctx) {
   return [
     {
       kind: 'exact',
@@ -1214,6 +1355,49 @@ function buildRoutes(logger) {
       },
     },
     {
+      // Save an edited expect; then ask the model (with the editable prompt) to
+      // rewrite steps+checks as JSON. If the model fails, expect is already
+      // saved and pendingRecompile stays true (old steps/checks kept).
+      kind: 'exact',
+      path: `${API}/recompile`,
+      handler: async (req, res) => {
+        if (!guard(req, res, 'POST')) return
+        try {
+          const body = await readJsonBody(req)
+          const id = String(body.id || '')
+          if (!id) return sendJson(res, 400, { error: 'id is required' })
+          const expect = String(body.expect ?? '').trim()
+          if (!expect) return sendJson(res, 400, { error: 'expect 不能为空' })
+          if (expect.length > EXPECT_MAX) return sendJson(res, 400, { error: `expect 过长（最多 ${EXPECT_MAX} 字符）` })
+          const found = findCase(id)
+          if (!found) return sendJson(res, 404, { error: `case not found: ${id}` })
+          const savedCase = { ...found.data, expect, pendingRecompile: true, updatedAt: new Date().toISOString() }
+          writeJson(found.file, savedCase)
+          let optimized
+          try {
+            optimized = await optimizeCaseWithModel(ctx, savedCase)
+          } catch (modelError) {
+            logger.warn('[auto-e2e] recompile model failed: %s', String(modelError && modelError.message || modelError))
+            return sendJson(res, 200, {
+              ok: true, saved: true, recompiled: false,
+              warning: redact(String(modelError && modelError.message || modelError)),
+              case: summarizeCase(savedCase),
+            })
+          }
+          const updated = {
+            ...savedCase,
+            steps: optimized.steps,
+            checks: optimized.checks,
+            status: STATUS.never,
+            pendingRecompile: false,
+            updatedAt: new Date().toISOString(),
+          }
+          writeJson(found.file, updated)
+          sendJson(res, 200, { ok: true, saved: true, recompiled: true, model: optimized.model, case: summarizeCase(updated) })
+        } catch (error) { sendJson(res, 500, { error: redact(String(error && error.message || error)) }) }
+      },
+    },
+    {
       kind: 'exact',
       path: `${API}/variables`,
       handler: async (req, res) => {
@@ -1330,7 +1514,7 @@ export function apply(ctx) {
   ensureDir(casesDir())
   ctx.logger.info('[auto-e2e] ready: repoRoot=%s', repoRoot())
   ctx.effect(() => {
-    const disposers = buildRoutes(ctx.logger).map((route) => ctx.webServer.register(route))
+    const disposers = buildRoutes(ctx.logger, ctx).map((route) => ctx.webServer.register(route))
     return () => { for (const dispose of disposers) dispose() }
   }, 'auto-e2e: routes')
 }
@@ -1351,6 +1535,9 @@ export const internals = {
   variablesPayload,
   projectTitle,
   loadPrompt,
+  parseCompiledOutput,
+  validateCompiled,
+  optimizeCaseWithModel,
   storeFile: STORE_FILE,
   promptFile: PROMPT_FILE,
   defaultPrompt: DEFAULT_PROMPT,
