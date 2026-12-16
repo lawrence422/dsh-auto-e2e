@@ -48,6 +48,76 @@ const EVIDENCE_DIR = join(WS_DIR, 'evidence')
 // and the node self-tests pre-seed them) but are no longer written by the panel.
 const SECRET_KEY_RE = /(PASSWORD|SECRET|TOKEN)/i
 const STORE_FILE = join(LOCAL_ROOT, 'variables.json')
+const PROMPT_FILE = join(LOCAL_ROOT, 'prompt.json')
+const PROMPT_MAX = 30_000
+
+// t26: default prompt shipped with the plugin. It teaches the DSH model how to
+// author and keep E2E cases that replay with zero model calls. Users can edit
+// it in the 提示词 tab; a custom copy lives in ~/.dsh/dsh-auto-e2e/prompt.json.
+const DEFAULT_PROMPT = [
+  '你是 DSH Auto E2E 的 E2E 测试工程师：根据用户需求与代码改动，为项目编写「基于 agent-browser 的可回放 E2E 测试脚本」（用例 JSON 文件）。脚本通过验证后由插件直接零模型回放；你只在编写用例、脚本失败或需要改动代码时介入。',
+  '',
+  '【三条首要原则】',
+  '1. 脚本即缓存：你探索页面只在编写/修复时发生；交付物是一条可重复回放、不依赖模型的用例。',
+  '2. 真实优先：先用 agent-browser 真实打开页面、快照、确认真实选择器与等待条件，禁止凭臆测写步骤；最后必须在插件里点 Run 到状态「通过验证」才算完成，禁止在未验证时声称完成。',
+  '3. 最小改动、确定性、可重复：同一用例重复运行结果一致；不因测试难通过而降低断言强度。',
+  '',
+  '【路径与变量】',
+  '- 用例文件：<repoRoot>/.dsh-auto-e2e/cases/<id>.json（id 只含小写字母、数字、连字符，文件名与 id 相同，列表按 createdAt 倒序展示）。',
+  '- 基线截图：<repoRoot>/.dsh-auto-e2e/baselines/<caseId>/<checkId>.png。',
+  '- 运行证据：~/.dsh/dsh-auto-e2e/workspace/runs/<runId>.json、~/.dsh/dsh-auto-e2e/workspace/evidence/<caseId>/<runId>/{run.json,batch.json,failure.png}。',
+  '- 环境变量：BASE_URL、E2E_USER、E2E_PASSWORD 等由插件按当前环境注入，用例里写 ${KEY} 占位；禁止把密码/token 写进用例、日志或 git；不要断言敏感值。',
+  '',
+  '【工作流程（侦察 → 编写 → 验证 → 沉淀）】',
+  '1. 读用户需求与相关代码改动，列出可观察的验收标准（页面、关键结果、交互、接口）。',
+  '2. 用 agent-browser CLI 真实探索页面（open、snapshot -i、find、click、fill、wait），确认真实可达的定位器与里程碑等待条件；懒加载/动态渲染要找到稳定信号。',
+  '3. 按下面 schema 新建或更新用例 JSON；一条用例 = 一个用户旅程或一个 bug 回归；标题写清「做什么 + 预期结果」。',
+  '4. 在插件面板点该用例的 Run，运行到状态「通过验证」才算完成；失败先看证据诊断再改（见【失败自愈】）。',
+  '5. 只改动必要用例；通过后这份 JSON 就是后续的回放用例（零模型）。',
+  '',
+  '【用例 schema】',
+  '字段：schemaVersion:1、id、name、expect（用户需求原文或等价验收描述）、format:"batch"、steps、checks、tags、files（相关代码路径 glob）、bugRefs、status:"未运行"、autoFixDisabled:false、pendingRecompile:false、createdAt/updatedAt（ISO 时间）、history:[]。',
+  'steps 为 agent-browser batch 的 argv 数组序列（每项就是一条命令的参数数组，不要再写 agent-browser 前缀），例如：',
+  '  ["open","${BASE_URL}/page.html"]',
+  '  ["wait","--text","商品列表","--timeout","8000"]',
+  '  ["find","label","邮箱","fill","${E2E_USER}"]',
+  '  ["find","label","密码","fill","${E2E_PASSWORD}"]',
+  '  ["find","role","button","click","--name","Submit"]',
+  '  ["click","button[type=submit]"]',
+  '  ["wait","--url","**/dashboard","--timeout","8000"]',
+  '  ["eval","document.querySelectorAll(\"#items li\").length"]',
+  'checks 至少 1 条，kind 只能是 dom_text、network、screenshot：',
+  '- dom_text：{id,kind:"dom_text",step:N,spec:{text,timeoutMs}}；step 必须对应一个已存在的 `wait --text <text>` 步骤（否则运行时 blocked），text 用页面上用户可见且稳定的核心文案（避开动态数字/时间/随机串）。',
+  '- network：{id,kind:"network",spec:{url,assert}}；assert 为使用 data.status 与 data.body 的 JS 布尔表达式，默认 data.status >= 200 && data.status < 400；可断言返回结构/条数，如 data.status===200 && data.body && data.body.items.length > 0。',
+  '- screenshot：{id,kind:"screenshot",spec:{baseline,maxMismatchPct}}；仅用于视觉稳定、非动态页面，不要用它替代文案/存在性断言。',
+  '',
+  '【默认验收标准（自动判断）】',
+  '对每个需求至少覆盖：1) 主流程成功路径：页面可打开、关键元素/文案出现、关键操作后的可见状态（文案、URL、列表条数）；2) 至少一个关键失败/边界路径（表单校验错误、空状态、无权限、重复提交等），若需求本身没有则说明理由；3) 关键网络请求成功且返回结构符合预期；4) 仅在页面视觉稳定时加截图基线断言。',
+  '断言优先级：业务结果(dom_text) > 网络(network) > 截图(screenshot)。禁止仅断言 toast/一闪而过提示、仅断言元素存在不验证结果、用自然语言做断言、删除或放宽断言来让测试变绿。',
+  '涉及订单/支付/库存/数据写入等关键操作时，必须用 network 断言验证请求成功与最终状态，不能只看前端提示。',
+  '',
+  '【定位器规范（优先语义，禁用脆弱定位）】',
+  '优先级：find role <role> ... --name "<可访问名>"（角色+可访问名） > find label "<标签>" fill "..." / find text "<可见文案>" click（标签/文案） > 稳定的 data-testid / id / 语义属性 CSS > 简单结构 CSS。',
+  '禁止：nth-child / nth-of-type 等位置选择器、依赖深层布局的复杂 XPath、随机或构建生成的 class 名、依赖绝对像素坐标的点击。若语义定位不到，优先检查代码是否应补 data-testid（在允许范围内）或换用页面上的稳定属性。',
+  '',
+  '【等待规范】',
+  '每次导航/操作后都用条件等待里程碑：wait --text "<预期文案>" --timeout <ms>、wait --url "**/path"、wait --fn "<window 状态表达式>"、wait @eN（元素出现）；禁止固定 sleep 或盲等长超时。默认超时 8000ms，慢接口最多 15000ms。wait --text 文案与 dom_text 断言保持同一文案。',
+  '',
+  '【测试数据与隔离】',
+  '每个用例独立可运行、幂等、可重复：不依赖其他用例的执行顺序或残留数据；需要唯一数据时用带 ${KEY} 或唯一后缀的确定值；不修改生产数据，写操作在授权范围内并尽量用可清理的测试数据。',
+  '',
+  '【失败自愈】',
+  '失败时读证据（run.json 的失败步骤/错误、batch.json 的 items[].error、failure.png），先分类再行动：',
+  '- 脚本过期（定位器变了、等待不够、流程/数据过期）：只做最小修改（定位方式、等待条件、测试数据准备）；禁止删除断言或放宽断言来让测试变绿。',
+  '- 产品 bug：修复代码；把该 bug 沉淀为一条 E2E 回归用例（新增或更新，bugRefs 写 BUG 编号），并同样运行到「通过验证」，确保以后被回归覆盖。',
+  '- 环境问题（服务未启动、端口/URL 不对、BASE_URL 为空、网络不通）：不是脚本问题，不要改用例糊弄；报告环境问题和需要的动作。',
+  '- 修复后必须重新 Run 到「通过验证」；同一用例连续 2 轮或 10 分钟无进展：停止并报告用户（已尝试假设、证据、下一步），不要盲目重试。',
+  '完成后回复格式：结论（通过验证/未通过）；改了哪些文件与用例；失败根因分类；每条验收标准由哪条断言覆盖；证据路径。',
+  '',
+  '【安全】',
+  '- 只操作任务授权范围内的站点与操作；删除/支付/发布等破坏性动作必须有明确授权。',
+  '- 不把密钥写进 git；不修改无关文件；只改必要的代码与用例。',
+].join('\n')
 
 const STATUS = { never: '未运行', pending: '待验证', pass: '通过验证', fail: '不通过' }
 
@@ -101,6 +171,18 @@ function saveSettingsPatch(patch, rootOverride) {
   return next
 }
 
+// t26: the editable prompt. Absence/blank = ship default; a custom prompt is a
+// local preference (not a project record), so it lives under LOCAL_ROOT.
+function loadPrompt() {
+  const raw = readJson(PROMPT_FILE, null)
+  const custom = raw && typeof raw.prompt === 'string' ? raw.prompt.trim() : ''
+  return { prompt: custom || DEFAULT_PROMPT, defaultPrompt: DEFAULT_PROMPT, isCustom: custom !== '' }
+}
+
+function savePrompt(prompt) {
+  writeJson(PROMPT_FILE, { prompt: String(prompt || '') })
+}
+
 function casesDir() { return join(repoRoot(), '.dsh-auto-e2e', 'cases') }
 function configPath() { return join(repoRoot(), '.dsh-auto-e2e', 'config.json') }
 
@@ -115,8 +197,15 @@ function loadConfig() {
 }
 
 // ----------------------------------------------------------------- variables
-// t16: variables are per-environment. Store shape (v2):
-//   { schemaVersion: 2, activeEnv: "default", envs: { default: {K:V}, dev: {...} } }
+// t16: variables are per-environment. t26 (v3): every item is an explicit
+// `{ value, secret }` record, so "hidden" is a persisted boolean instead of
+// being derived from the key name. Store shape (v3):
+//   { schemaVersion: 3, activeEnv: "default",
+//     envs: { default: { KEY: { value: "…", secret: true } }, dev: {…} } }
+// Older shapes (v2 flat `{envs:{default:{KEY:"value"}}}`, v1 `{vars}`) migrate
+// on load; for those the old SECRET_KEY_RE rule decides `secret` so nothing
+// that used to be masked becomes visible by accident.
+//
 // t15 root causes fixed here:
 //  - save no longer silently drops keys: invalid rows fail the whole save with
 //    the row number (see the POST handler);
@@ -130,23 +219,37 @@ const KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
 function emptyStore() {
   const envs = {}
   for (const name of DEFAULT_ENVS) envs[name] = {}
-  return { schemaVersion: 2, activeEnv: 'default', envs }
+  return { schemaVersion: 3, activeEnv: 'default', envs }
 }
 
-/** A v2 store, or a v1 flat `{vars}` store migrated; null when absent/unreadable. */
+/** Normalize one env's items to `{ KEY: { value, secret } }` (v2 strings included). */
+function normalizeEnvItems(items) {
+  const out = {}
+  if (!items || typeof items !== 'object') return out
+  for (const [key, raw] of Object.entries(items)) {
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const value = raw.value === undefined || raw.value === null ? '' : String(raw.value)
+      const secret = typeof raw.secret === 'boolean' ? raw.secret : SECRET_KEY_RE.test(key)
+      out[key] = { value, secret }
+    } else if (raw !== null && typeof raw !== 'object') {
+      out[key] = { value: String(raw), secret: SECRET_KEY_RE.test(key) }
+    }
+  }
+  return out
+}
+
+/** A v3 store, or a v2/v1 store migrated; null when absent/unreadable. */
 function normalizeStore(raw) {
   if (!raw || typeof raw !== 'object') return null
   if (raw.envs && typeof raw.envs === 'object') {
     const envs = {}
-    for (const [name, vars] of Object.entries(raw.envs)) {
-      if (vars && typeof vars === 'object') envs[name] = { ...vars }
-    }
+    for (const [name, items] of Object.entries(raw.envs)) envs[name] = normalizeEnvItems(items)
     if (!envs.default) envs.default = {}
-    return { schemaVersion: 2, activeEnv: envs[raw.activeEnv] ? raw.activeEnv : 'default', envs }
+    return { schemaVersion: 3, activeEnv: envs[raw.activeEnv] ? raw.activeEnv : 'default', envs }
   }
   if (raw.vars && typeof raw.vars === 'object') {
     const store = emptyStore()
-    store.envs.default = { ...raw.vars }
+    store.envs.default = normalizeEnvItems(raw.vars)
     return store
   }
   return null
@@ -154,7 +257,7 @@ function normalizeStore(raw) {
 
 function saveStore(store) {
   writeJson(STORE_FILE, {
-    schemaVersion: 2,
+    schemaVersion: 3,
     updatedAt: new Date().toISOString(),
     activeEnv: store.activeEnv,
     envs: store.envs,
@@ -166,16 +269,23 @@ function loadStore() {
   const raw = readJson(STORE_FILE, null)
   const normalized = normalizeStore(raw)
   if (normalized) {
-    // Persist the v1→v2 migration so GET returns exactly what was saved.
-    if (!raw || raw.schemaVersion !== 2 || !raw.envs) saveStore(normalized)
+    // Persist the v1/v2→v3 migration so GET returns exactly what was saved.
+    if (!raw || raw.schemaVersion !== 3 || !raw.envs) saveStore(normalized)
     return normalized
   }
   // First run only: import the legacy workspace files into env `default`.
   const store = emptyStore()
   const legacy = (readJson(VARS_FILE, null) || {}).vars || {}
   const legacySecrets = readJson(SECRETS_FILE, {}) || {}
-  for (const [key, value] of Object.entries({ ...legacy, ...legacySecrets })) {
-    if (value !== null && typeof value !== 'object') store.envs.default[key] = String(value)
+  for (const [key, value] of Object.entries(legacy)) {
+    if (value !== null && typeof value !== 'object') {
+      store.envs.default[key] = { value: String(value), secret: SECRET_KEY_RE.test(key) }
+    }
+  }
+  for (const [key, value] of Object.entries(legacySecrets)) {
+    if (value !== null && typeof value !== 'object') {
+      store.envs.default[key] = { value: String(value), secret: true }
+    }
   }
   saveStore(store)
   return store
@@ -190,12 +300,13 @@ function resolveEnv(store, requested) {
 function loadVariables(envName) {
   const store = loadStore()
   const name = resolveEnv(store, envName)
-  const all = {}
-  for (const [key, value] of Object.entries(store.envs[name] || {})) all[key] = String(value ?? '')
   const vars = {}
   const secrets = {}
-  for (const [key, value] of Object.entries(all)) {
-    if (SECRET_KEY_RE.test(key)) secrets[key] = value
+  const all = {}
+  for (const [key, item] of Object.entries(store.envs[name] || {})) {
+    const value = String(item && item.value !== undefined && item.value !== null ? item.value : '')
+    all[key] = value
+    if (item && item.secret === true) secrets[key] = value
     else vars[key] = value
   }
   return { env: name, vars, secrets, all }
@@ -213,8 +324,11 @@ function envText(vars) {
 function secretValues() {
   const values = new Set()
   const store = loadStore()
-  for (const vars of Object.values(store.envs)) {
-    for (const value of Object.values(vars)) if (typeof value === 'string' && value.length > 0) values.add(value)
+  for (const items of Object.values(store.envs)) {
+    for (const item of Object.values(items)) {
+      const value = item && typeof item.value === 'string' ? item.value : ''
+      if (value.length > 0) values.add(value)
+    }
   }
   const legacySecrets = readJson(SECRETS_FILE, {}) || {}
   for (const value of Object.values(legacySecrets)) if (typeof value === 'string' && value.length > 0) values.add(value)
@@ -1079,6 +1193,28 @@ function buildRoutes(logger) {
     },
     {
       kind: 'exact',
+      path: `${API}/prompt`,
+      handler: async (req, res) => {
+        if (!isLoopback(req)) return sendJson(res, 403, { error: 'forbidden: loopback only' })
+        try {
+          if (req.method === 'GET') return sendJson(res, 200, { ok: true, ...loadPrompt() })
+          if (req.method !== 'POST') return sendJson(res, 405, { error: `method not allowed: ${req.method}` })
+          const body = await readJsonBody(req)
+          if (body.reset === true) {
+            savePrompt('')
+            return sendJson(res, 200, { ok: true, ...loadPrompt() })
+          }
+          const text = String(body.prompt ?? '').trim()
+          if (text.length > PROMPT_MAX) {
+            return sendJson(res, 400, { ok: false, error: `prompt too long (max ${PROMPT_MAX} characters)` })
+          }
+          savePrompt(text)
+          sendJson(res, 200, { ok: true, ...loadPrompt() })
+        } catch (error) { sendJson(res, 500, { error: redact(String(error && error.message || error)) }) }
+      },
+    },
+    {
+      kind: 'exact',
       path: `${API}/variables`,
       handler: async (req, res) => {
         if (!isLoopback(req)) return sendJson(res, 403, { error: 'forbidden: loopback only' })
@@ -1107,16 +1243,30 @@ function buildRoutes(logger) {
               const key = String((item && item.key) || '').trim()
               if (key === '') return
               if (!KEY_RE.test(key)) { invalid.push({ index, key }); return }
-              const value = item && item.value !== undefined && item.value !== null ? String(item.value) : ''
-              next[key] = value === '' && previous[key] !== undefined ? previous[key] : value
+              const rawValue = item && item.value !== undefined && item.value !== null ? String(item.value) : ''
+              const prev = previous[key]
+              const prevObj = prev && typeof prev === 'object' && !Array.isArray(prev) ? prev : null
+              const prevValue = prevObj
+                ? String(prevObj.value ?? '')
+                : (prev !== undefined && prev !== null ? String(prev) : '')
+              const keepPrev = rawValue === '' && prev !== undefined
+              let secret
+              if (item && typeof item.secret === 'boolean') secret = item.secret
+              else if (prevObj && typeof prevObj.secret === 'boolean') secret = prevObj.secret
+              else secret = SECRET_KEY_RE.test(key)
+              next[key] = { value: keepPrev ? prevValue : rawValue, secret }
             })
           } else {
             // Legacy shape ({vars, secrets}) kept for older clients.
             Object.assign(next, previous)
-            if (body.vars && typeof body.vars === 'object') Object.assign(next, body.vars)
+            if (body.vars && typeof body.vars === 'object') {
+              for (const [key, value] of Object.entries(body.vars)) {
+                if (typeof value === 'string') next[key] = { value, secret: SECRET_KEY_RE.test(key) }
+              }
+            }
             if (body.secrets && typeof body.secrets === 'object') {
               for (const [key, value] of Object.entries(body.secrets)) {
-                if (typeof value === 'string' && value !== '') next[key] = value
+                if (typeof value === 'string' && value !== '') next[key] = { value, secret: true }
               }
             }
           }
@@ -1200,7 +1350,10 @@ export const internals = {
   loadStore,
   variablesPayload,
   projectTitle,
+  loadPrompt,
   storeFile: STORE_FILE,
+  promptFile: PROMPT_FILE,
+  defaultPrompt: DEFAULT_PROMPT,
   settingsFile: SETTINGS_FILE,
   envText,
   localRoot: LOCAL_ROOT,

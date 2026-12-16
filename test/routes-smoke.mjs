@@ -16,8 +16,8 @@ const ctx = {
 apply(ctx)
 const byPath = new Map(routes.map((r) => [r.path, r]))
 console.log('routes:', routes.map((r) => r.path).join(', '))
-// 8 routes：variables 的 GET/POST 按 method 合并在同一路径上；t18 新增 settings/run-all。
-assert.equal(routes.length, 8)
+// 9 routes：variables/prompt 的 GET/POST 按 method 合并在同一路径上；t18 新增 settings/run-all；t26 新增 prompt。
+assert.equal(routes.length, 9)
 
 function call(path, { method = 'GET', query = '', body = null } = {}) {
   const route = byPath.get(path)
@@ -75,6 +75,8 @@ try {
     body: { env: 'default', entries: [
       { key: 'ZZ_SMOKE_PLAIN', value: 'plain-value' },
       { key: 'ZZ_SMOKE_PASSWORD', value: 'pa$$ "quoted"\n' },
+      { key: 'ZZ_PASSWORD_PLAIN', value: 'plain-but-named-password', secret: false },
+      { key: 'ZZ_ORDINARY_HIDDEN', value: 'hidden-but-plain-name', secret: true },
     ] },
   })
   const saved = JSON.parse(savedRes.body)
@@ -84,9 +86,20 @@ try {
   assert.equal(secretEntry.secret, true)
   assert.equal(secretEntry.masked, '••••••')
   assert.ok(!JSON.stringify(saved).includes('pa$$'), 'no plaintext secret in variables response')
+  // t26：隐藏由显式 secret 布尔决定，不再看 key 名字。
+  const namedPassword = saved.entries.find((entry) => entry.key === 'ZZ_PASSWORD_PLAIN')
+  assert.equal(namedPassword.secret, false, 'explicit secret:false wins over a PASSWORD-looking key')
+  assert.equal(namedPassword.value, 'plain-but-named-password', 'plain value is returned for secret:false')
+  const hiddenPlainName = saved.entries.find((entry) => entry.key === 'ZZ_ORDINARY_HIDDEN')
+  assert.equal(hiddenPlainName.secret, true, 'explicit secret:true hides an ordinary-looking key')
+  assert.equal(hiddenPlainName.masked, '••••••')
+  assert.ok(!JSON.stringify(saved).includes('hidden-but-plain-name'), 'hidden value never returned in list')
   const onDisk = JSON.parse(readFileSync(STORE, 'utf8'))
-  assert.equal(onDisk.schemaVersion, 2, 'store migrated to the per-env shape')
-  assert.equal(onDisk.envs.default.ZZ_SMOKE_PASSWORD, 'pa$$ "quoted"\n', 'one local store holds the exact value (newline included)')
+  assert.equal(onDisk.schemaVersion, 3, 'store migrated to the explicit-hidden shape')
+  assert.deepEqual(onDisk.envs.default.ZZ_SMOKE_PASSWORD, { value: 'pa$$ "quoted"\n', secret: true }, 'one local store holds the exact value (newline included)')
+  assert.deepEqual(onDisk.envs.default.ZZ_SMOKE_PLAIN, { value: 'plain-value', secret: false }, 'plain record persists secret:false')
+  assert.deepEqual(onDisk.envs.default.ZZ_PASSWORD_PLAIN, { value: 'plain-but-named-password', secret: false }, 'secret:false persisted even for PASSWORD key')
+  assert.deepEqual(onDisk.envs.default.ZZ_ORDINARY_HIDDEN, { value: 'hidden-but-plain-name', secret: true }, 'secret:true persisted for ordinary key')
   const reveal = JSON.parse((await call('/api/auto-e2e/reveal', { method: 'POST', body: { key: 'ZZ_SMOKE_PASSWORD', env: 'default' } })).body)
   assert.equal(reveal.value, 'pa$$ "quoted"\n', 'eye-button reveal returns that one value')
   const exported = JSON.parse((await call('/api/auto-e2e/export-env', { method: 'POST', body: { env: 'default' } })).body)
@@ -130,6 +143,33 @@ try {
 } finally {
   if (storeBackup !== null) writeFileSync(STORE, storeBackup)
   else rmSync(STORE, { force: true })
+}
+
+// t26 提示词：默认提示词、可编辑保存、可恢复默认（本机 ~/.dsh/dsh-auto-e2e/prompt.json）。
+const PROMPT_FILE = STORE.replace(/variables\.json$/, 'prompt.json')
+const promptBackup = existsSync(PROMPT_FILE) ? readFileSync(PROMPT_FILE, 'utf8') : null
+try {
+  rmSync(PROMPT_FILE, { force: true })
+  const def = JSON.parse((await call('/api/auto-e2e/prompt')).body)
+  assert.equal(def.ok, true)
+  assert.equal(def.isCustom, false)
+  assert.ok(def.defaultPrompt.length > 100, 'default prompt is a full prompt')
+  assert.ok(def.prompt.includes('${KEY}'), 'default prompt teaches variable placeholders')
+  assert.ok(def.prompt.includes('通过验证'), 'default prompt requires the verified state')
+  const savedPrompt = JSON.parse((await call('/api/auto-e2e/prompt', { method: 'POST', body: { prompt: '  自定义提示词 XYZ  ' } })).body)
+  assert.equal(savedPrompt.isCustom, true)
+  assert.equal(savedPrompt.prompt, '自定义提示词 XYZ')
+  assert.equal(JSON.parse((await call('/api/auto-e2e/prompt')).body).prompt, '自定义提示词 XYZ', 'custom prompt persists')
+  const reset = JSON.parse((await call('/api/auto-e2e/prompt', { method: 'POST', body: { reset: true } })).body)
+  assert.equal(reset.isCustom, false)
+  assert.equal(reset.prompt, reset.defaultPrompt, 'reset returns the default prompt')
+  const blank = JSON.parse((await call('/api/auto-e2e/prompt', { method: 'POST', body: { prompt: '   ' } })).body)
+  assert.equal(blank.isCustom, false, 'blank save falls back to default')
+  const tooLong = await call('/api/auto-e2e/prompt', { method: 'POST', body: { prompt: 'x'.repeat(30001) } })
+  assert.equal(tooLong.status, 400, 'overlong prompt is refused')
+} finally {
+  if (promptBackup !== null) writeFileSync(PROMPT_FILE, promptBackup)
+  else rmSync(PROMPT_FILE, { force: true })
 }
 
 // c3 基线截图是 1262x568；浏览器 daemon 的窗口尺寸会被复用/改变（≥4px 就会 100% mismatch），

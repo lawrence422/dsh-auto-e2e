@@ -13,7 +13,7 @@ const ctx = {
 }
 apply(ctx)
 const byPath = new Map(routes.map((r) => [r.path, r]))
-assert.equal(byPath.size, 8) // t18 added /settings and /run-all
+assert.equal(byPath.size, 9) // t18 added /settings and /run-all; t26 added /prompt
 
 function call(path, { method = 'GET', query = '', body = null } = {}) {
   const route = byPath.get(path)
@@ -114,7 +114,9 @@ try {
   assert.deepEqual(st.variables.keys.sort(), ['API_URL', 'T17_MARK'])
   assert.deepEqual(st.variables.secrets, ['T17_SECRET'])
   const disk = JSON.parse(readFileSync(STORE, 'utf8'))
-  assert.equal(disk.envs[ENV_T17].API_URL, 'https://api.t17.test')
+  assert.equal(disk.envs[ENV_T17].API_URL.value, 'https://api.t17.test')
+  assert.equal(disk.envs[ENV_T17].API_URL.secret, false)
+  assert.equal(disk.envs[ENV_T17].T17_SECRET.secret, true)
   // 再读一次（模拟切走过再回来）
   assert.equal((await getVars(ENV_T17)).entries.find((e) => e.key === 'T17_MARK').value, 't17-value')
 

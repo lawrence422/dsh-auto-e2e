@@ -12,7 +12,7 @@ const ctx = {
 }
 apply(ctx)
 const byPath = new Map(routes.map((r) => [r.path, r]))
-assert.equal(routes.length, 8)
+assert.equal(routes.length, 9)
 
 function call(path, { method = 'GET', query = '', body = null } = {}) {
   const route = byPath.get(path)
@@ -63,8 +63,8 @@ try {
   assert.equal(vars.entries.find((e) => e.key === 'API_URL').value, 'https://example.test')
   assert.equal(vars.entries.find((e) => e.key === 'BAZ_TOKEN').masked, '••••••')
   let disk = JSON.parse(readFileSync(STORE, 'utf8'))
-  assert.equal(disk.schemaVersion, 2)
-  assert.equal(disk.envs.default.API_URL, 'https://example.test')
+  assert.equal(disk.schemaVersion, 3)
+  assert.deepEqual(disk.envs.default.API_URL, { value: 'https://example.test', secret: false })
 
   // 3) 非法 key → 400 且指出行号，且不丢其它行（t16 根因 a）
   res = await postVars({ entries: [
@@ -83,12 +83,12 @@ try {
   writeFileSync(STORE, JSON.stringify({ schemaVersion: 1, vars: { LEGACY_KEY: 'legacy-value' } }))
   vars = await getVars()
   assert.equal(vars.entries.find((e) => e.key === 'LEGACY_KEY').value, 'legacy-value')
-  assert.equal(JSON.parse(readFileSync(STORE, 'utf8')).schemaVersion, 2)
+  assert.equal(JSON.parse(readFileSync(STORE, 'utf8')).schemaVersion, 3)
   res = await postVars({ entries: [{ key: 'LEGACY_KEY', value: 'replaced' }] })
   assert.equal(res.status, 200)
   disk = JSON.parse(readFileSync(STORE, 'utf8'))
   assert.deepEqual(Object.keys(disk.envs.default), ['LEGACY_KEY'])
-  assert.equal(disk.envs.default.LEGACY_KEY, 'replaced')
+  assert.deepEqual(disk.envs.default.LEGACY_KEY, { value: 'replaced', secret: false })
 
   // 5) 环境隔离：同名 key 在两个环境互不串
   res = await postVars({ action: 'setActive', env: 'dev' })

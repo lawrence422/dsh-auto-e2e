@@ -17,7 +17,6 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'auto-e2e'
     const PANEL_ORDER = 41
     const API = 'api/auto-e2e'
-    const SECRET_RE = /(PASSWORD|SECRET|TOKEN)/i
 
     const STATUS_META = {
       '未运行': { color: '#8c8c8c', label: '未运行' },
@@ -139,10 +138,21 @@ window.__ModuleLoader__.load({
       iconBtn: (active) => ({
         border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.35))', background: active ? 'rgba(22,119,255,.10)' : 'transparent',
         color: 'inherit', borderRadius: 6, padding: '2px 7px', fontSize: 11.5, cursor: 'pointer', lineHeight: 1.4,
+        whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 3, flex: 'none',
       }),
       actionBtn: {
         border: 'none', background: 'transparent', color: '#ff4d4f', borderRadius: 6,
-        padding: '2px 6px', fontSize: 12, cursor: 'pointer',
+        padding: '2px 6px', fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap', flex: 'none',
+      },
+      opsRow: {
+        display: 'flex', gap: 6, justifyContent: 'flex-end', alignItems: 'center',
+        flexWrap: 'nowrap', whiteSpace: 'nowrap',
+      },
+      promptInput: {
+        width: '100%', boxSizing: 'border-box', minHeight: 320, resize: 'vertical',
+        border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.35))', borderRadius: 6,
+        padding: '8px 10px', background: 'transparent', color: 'inherit',
+        fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', fontSize: 12, lineHeight: 1.6,
       },
       envPath: { fontSize: 11, opacity: 0.55, marginTop: 2, wordBreak: 'break-all' },
       hint: { fontSize: 11.5, opacity: 0.6, lineHeight: 1.7 },
@@ -247,16 +257,30 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** Inline eye / eye-off glyph (t26: no emoji; stays on one line). */
+    function EyeIcon({ closed }) {
+      return h('svg', {
+        width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round',
+        'aria-hidden': 'true', style: { flex: 'none' },
+      },
+        h('path', { d: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z' }),
+        h('circle', { cx: 12, cy: 12, r: 3 }),
+        closed ? h('path', { d: 'M3 3l18 18' }) : null,
+      )
+    }
+
     /**
      * Per-environment variables (t16). One table for the selected env, a picker
      * to switch, and 新建/删除 for the env list. Saving posts the whole table
      * plus the env; an invalid key comes back as a 400 naming the row and every
      * typed row is kept on screen (the "saved value disappears" bug).
-     * Secrets render `••••••` until the eye reveals that one cell (loopback only).
+     * t28: the eye button is the only hide/show control; entry.secret is the
+     * single state. A hidden row renders `••••••`, and turning a persisted
+     * hidden row back to plain fetches its real value through reveal (loopback only).
      */
     function VarsTab({ onSaved, env: envProp }) {
       const [entries, setEntries] = useState(null)
-      const [revealed, setRevealed] = useState({})
       const [storePath, setStorePath] = useState('')
       const [envs, setEnvs] = useState([])
       const [envName, setEnvName] = useState(envProp || '')
@@ -287,6 +311,7 @@ window.__ModuleLoader__.load({
             key: entry.key,
             value: entry.secret ? '' : String(entry.value ?? ''),
             secret: entry.secret === true,
+            persisted: true,
           })))
           setStorePath(fresh.storePath || '')
           setError(null)
@@ -302,13 +327,12 @@ window.__ModuleLoader__.load({
 
       const patch = (index, next) => setEntries((prev) => prev.map((entry, i) => (i === index ? { ...entry, ...next } : entry)))
       const remove = (index) => setEntries((prev) => prev.filter((_, i) => i !== index))
-      const add = () => setEntries((prev) => [...prev, { id: rid(), key: '', value: '', secret: false }])
+      const add = () => setEntries((prev) => [...prev, { id: rid(), key: '', value: '', secret: false, persisted: false }])
 
       const envAction = async (payload, okText) => {
         setSaving(true)
         try {
           await apiPost('variables', payload)
-          setRevealed({})
           setMessage(okText)
           await load(payload.env || envName)
           if (onSaved) onSaved()
@@ -337,20 +361,23 @@ window.__ModuleLoader__.load({
         envAction({ action: 'deleteEnv', env: name }, `已删除环境 ${name}`)
       }
 
-      const toggleReveal = async (entry, index) => {
-        if (revealed[entry.key] !== undefined) {
-          setRevealed((prev) => { const next = { ...prev }; delete next[entry.key]; return next })
-          return
+      // t28: the eye button toggles entry.secret directly (single state source;
+      // no checkbox). Hidden -> shown on a persisted row with no loaded value
+      // fetches the real value through /reveal; shown -> hidden keeps the
+      // loaded value so a second click shows it again without refetching.
+      const toggleSecret = async (entry, index) => {
+        setError(null)
+        if (entry.secret === true) {
+          patch(index, { secret: false })
+          if (entry.value === '' && entry.persisted && entry.key.trim() !== '') {
+            try {
+              const body = await apiPost('reveal', { key: entry.key.trim(), env: envName })
+              patch(index, { value: String(body.value ?? '') })
+            } catch (e) { setError(String(e.message || e)) }
+          }
+        } else {
+          patch(index, { secret: true })
         }
-        if (entry.value === '') {
-          try {
-            const body = await apiPost('reveal', { key: entry.key, env: envName })
-            patch(index, { value: String(body.value ?? '') })
-            setRevealed((prev) => ({ ...prev, [entry.key]: true }))
-          } catch (e) { setError(String(e.message || e)) }
-          return
-        }
-        setRevealed((prev) => ({ ...prev, [entry.key]: true }))
       }
 
       const save = async () => {
@@ -361,9 +388,8 @@ window.__ModuleLoader__.load({
           .map((entry, index) => ({ entry, visibleRow: index + 1 }))
           .filter(({ entry }) => entry.key.trim() !== '')
         try {
-          const payload = kept.map(({ entry }) => ({ key: entry.key.trim(), value: entry.value }))
+          const payload = kept.map(({ entry }) => ({ key: entry.key.trim(), value: entry.value, secret: entry.secret === true }))
           await apiPost('variables', { entries: payload, env: envName })
-          setRevealed({})
           setMessage(`已保存到环境「${envName}」的本地变量库（导出可拷 .env）`)
           await load(envName)
           if (onSaved) onSaved()
@@ -407,7 +433,7 @@ window.__ModuleLoader__.load({
         setTimeout(() => URL.revokeObjectURL(url), 1000)
       }
 
-      const isSecret = (entry) => SECRET_RE.test(entry.key || '')
+      const isSecret = (entry) => entry.secret === true
       return h('div', { 'data-e2e-vars': '' },
         error ? h('div', { style: S.err }, error) : null,
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, margin: '2px 0 8px', flexWrap: 'wrap' } },
@@ -441,16 +467,15 @@ window.__ModuleLoader__.load({
         h('div', { style: S.hint }, '所有变量（含密码）只存在本机插件存储（不进项目、不进 git）；按环境隔离，运行用例注入当前环境（用例可写 env 指定），脚本里写 ${KEY}。'),
         h('table', { style: S.table, 'data-e2e-vars-table': '' },
           h('thead', null, h('tr', null,
-            h('th', { style: S.th }, 'KEY'),
+            h('th', { style: { ...S.th, width: '26%' } }, 'KEY'),
             h('th', { style: S.th }, 'VALUE'),
-            h('th', { style: { ...S.th, width: 96 } }, '操作'),
+            h('th', { style: { ...S.th, width: 180, whiteSpace: 'nowrap' }, 'data-e2e-var-ops-head': '' }, '隐藏'),
           )),
           h('tbody', null, entries.length === 0
             ? h('tr', null, h('td', { colSpan: 3, style: { ...S.td, opacity: 0.6 }, 'data-e2e-vars-empty': '' },
               '这个环境还没有变量，点下面「+ 新增变量」。'))
             : entries.map((entry, index) => {
             const secret = isSecret(entry)
-            const shown = revealed[entry.key] !== undefined
             return h('tr', { key: entry.id, 'data-e2e-var-row': entry.id },
               h('td', { style: S.td },
                 h('input', {
@@ -460,25 +485,23 @@ window.__ModuleLoader__.load({
                 }),
               ),
               h('td', { style: S.td },
-                secret && !shown
+                secret
                   ? h('span', { style: S.masked }, '••••••')
                   : h('input', {
                     style: S.valInput, value: entry.value,
-                    type: secret ? 'text' : 'text',
-                    placeholder: secret ? '留空则保留原值' : 'VALUE',
+                    type: 'text',
+                    placeholder: 'VALUE',
                     'data-e2e-var-value': entry.id,
                     onChange: (e) => patch(index, { value: e.target.value }),
                   }),
               ),
-              h('td', { style: S.td },
-                h('div', { style: { display: 'flex', gap: 4, justifyContent: 'flex-end' } },
-                  secret
-                    ? h('button', {
-                      style: S.iconBtn(shown), title: shown ? '隐藏（掩码）' : '显示明文（仅本机）',
-                      'data-e2e-var-eye': entry.id,
-                      onClick: () => toggleReveal(entry, index),
-                    }, shown ? '🙈 隐藏' : '👁 显示')
-                    : null,
+              h('td', { style: { ...S.td, whiteSpace: 'nowrap' } },
+                h('div', { style: S.opsRow },
+                  h('button', {
+                    style: S.iconBtn(secret === false), title: secret ? '显示明文（仅本机）' : '隐藏（掩码）',
+                    'data-e2e-var-eye': entry.id, 'aria-label': secret ? '显示明文' : '隐藏该变量',
+                    onClick: () => toggleSecret(entry, index),
+                  }, h(EyeIcon, { closed: secret === false }), h('span', null, secret ? '显示' : '隐藏')),
                   h('button', {
                     style: S.actionBtn, title: '删除这一行', 'data-e2e-var-remove': entry.key,
                     onClick: () => remove(index),
@@ -508,6 +531,92 @@ window.__ModuleLoader__.load({
           ),
         ) : null,
         null,
+      )
+    }
+
+    /**
+     * t26: editable prompt that drives the DSH model when authoring/repairing
+     * E2E cases. Ships a default; a custom copy is stored on the host under
+     * ~/.dsh/dsh-auto-e2e/prompt.json (global, outside the project tree).
+     */
+    function PromptTab() {
+      const [info, setInfo] = useState(null)
+      const [draft, setDraft] = useState('')
+      const [saving, setSaving] = useState(false)
+      const [message, setMessage] = useState(null)
+      const [error, setError] = useState(null)
+
+      const apply = (body, nextMessage) => {
+        setInfo({
+          prompt: body.prompt || '',
+          defaultPrompt: body.defaultPrompt || '',
+          isCustom: body.isCustom === true,
+        })
+        setDraft(body.prompt || '')
+        setError(null)
+        if (nextMessage !== undefined) setMessage(nextMessage)
+      }
+
+      useEffect(() => {
+        let alive = true
+        apiGet('prompt')
+          .then((body) => { if (alive) apply(body) })
+          .catch((e) => { if (alive) setError(String(e.message || e)) })
+        return () => { alive = false }
+      }, [])
+
+      const save = async () => {
+        setSaving(true)
+        setMessage(null)
+        setError(null)
+        try {
+          const body = await apiPost('prompt', { prompt: draft })
+          apply(body, '已保存提示词（后续 AI 编写/修复 E2E 用例将使用它）')
+        } catch (e) { setError(String(e.message || e)) }
+        finally { setSaving(false) }
+      }
+
+      const reset = async () => {
+        setSaving(true)
+        setMessage(null)
+        setError(null)
+        try {
+          const body = await apiPost('prompt', { reset: true })
+          apply(body, '已恢复默认提示词')
+        } catch (e) { setError(String(e.message || e)) }
+        finally { setSaving(false) }
+      }
+
+      const copy = async () => {
+        try {
+          await navigator.clipboard.writeText(draft)
+          setMessage('已复制提示词到剪贴板')
+        } catch (e) { setError(`复制失败：${String(e.message || e)}`) }
+      }
+
+      return h('div', { 'data-e2e-prompt': '' },
+        error ? h('div', { style: S.err, 'data-e2e-prompt-error': '' }, error) : null,
+        h('div', { style: S.hint },
+          '提示词用于 DSH 模型编写/修复基于 agent-browser 的 E2E 测试脚本（自动判断默认验收标准、失败自愈）；',
+          '全局保存在本机插件目录，不进项目。留空保存或点「恢复默认」会回到默认提示词。',
+        ),
+        info
+          ? h('div', { style: { ...S.hint, margin: '6px 0 8px', opacity: 0.8 }, 'data-e2e-prompt-state': '' },
+            `当前：${info.isCustom ? '自定义提示词' : '默认提示词'}`)
+          : h('div', { style: { opacity: 0.6, margin: '6px 0 8px' } }, '加载提示词…'),
+        h('textarea', {
+          style: S.promptInput, value: draft, rows: 18, spellCheck: false,
+          'data-e2e-prompt-input': '', placeholder: '加载提示词…',
+          onChange: (e) => setDraft(e.target.value),
+        }),
+        h('div', { style: { display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' } },
+          h('button', { style: S.btn, disabled: saving, onClick: save, 'data-e2e-prompt-save': '' }, saving ? '保存中…' : '保存'),
+          h('button', { style: S.btn, disabled: saving, onClick: reset, 'data-e2e-prompt-reset': '' }, '恢复默认'),
+          h('button', { style: S.btn, onClick: copy, 'data-e2e-prompt-copy': '' }, '复制'),
+        ),
+        message
+          ? h('div', { style: { fontSize: 11.5, opacity: 0.85, marginTop: 8, color: '#2e7d32' }, 'data-e2e-prompt-message': '' }, message)
+          : null,
       )
     }
 
@@ -703,10 +812,10 @@ window.__ModuleLoader__.load({
           ),
         ),
         h('div', { style: S.tabs },
-          ['cases', 'vars'].map((key) => h('button', {
+          [['cases', '用例'], ['vars', '环境变量'], ['prompt', '提示词']].map(([key, label]) => h('button', {
             key, style: S.tab(tab === key), onClick: () => setTab(key),
             'data-e2e-tab': key, 'data-e2e-tab-active': tab === key ? '' : undefined,
-          }, key === 'cases' ? '用例' : '环境变量')),
+          }, label)),
         ),
         h('div', { style: S.body },
           error ? h('div', { style: S.err }, error) : null,
@@ -735,6 +844,9 @@ window.__ModuleLoader__.load({
           ),
           h('div', { key: 'vars-view', style: tab === 'vars' ? undefined : { display: 'none' } },
             h(VarsTab, { onSaved: refresh, env: activeEnv }),
+          ),
+          h('div', { key: 'prompt-view', style: tab === 'prompt' ? undefined : { display: 'none' } },
+            h(PromptTab),
           ),
         ),
       )

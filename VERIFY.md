@@ -556,3 +556,76 @@ captain 桌面真点截图（已逐张读图）：`D:\work\.tmp\t18c.png`（00:3
 verifier 本机无桌面自动化工具，未亲自真点；t24 结单未附桌面真点证据（本轮仅文案/逻辑变更），UI 文案由 t12-ui 逻辑渲染断言覆盖，待 captain 桌面复验。t24 改动尚未 commit（captain 言明等 t25 pass + 桌面真点后提交）。
 
 **verdict：pass（t25 复审 t24，字节 58A2DAC4…/394B7E57…）。**
+
+---
+
+## ⑬ t27 复审（t26：变量表隐藏勾选/眼睛图标 + 提示词功能）
+
+### ① 覆盖字节（t26 冻结版本，claim 时验证；复审期间 t28 已开始改 client.js/t12-ui）
+
+- index.js = `479D4F09249CDB06AAD5A083EC465155FFCC4A926FC32155537C21C9276D9770`（59688B）
+- client.js = `3B382C950D006EA1B96DC25D7D3757D7BC793C09C54F21AA8963B137D3C70ABF`
+- DESIGN.md = `07336520158279E5F1C19C7785B244C67A09E61397F23539253DE9161B84ABCA`（30421B）
+- test/routes-smoke.mjs = `8DBAD6D3E38242CC29CE2C0F0B8FA7CE29ABA9314174ED631D8B7850A1261483`（31893B）
+- test/t12-ui.mjs = `FF7A4782…`（t26 版；t28 已改为 CD20F4C6…）
+- test/t17-review.mjs = `1804306BC40D2FA8387C0BA6BE3550CC50F6E3E5E1A0C49423B939D244A84448`（9373B，captain t26 结单前更新：routes 8→9、磁盘 store 改 v3 对象断言）
+- VERIFY.md = `056DB2F221873734AEEC7B8FC1AB6AF01248CFC8CB58138E07B2BA2E9A9C32ED`（50397B，追加前）
+
+> 复审期间（22:02）builder 已开始 t28（用户新反馈：去掉隐藏勾选框、眼睛按钮切换）：client.js 现为 B7E5DD12…、t12-ui.mjs 现为 CD20F4C6…。**本结论只绑定上述 t26 冻结字节**，新字节由 t29 复审。
+
+### ② 命令与结果
+
+- `node --check index.js` exit 0；`node --check client.js` exit 0（t26 字节）。
+- 独立脚本 `D:\work\.tmp\t27-review.mjs`（隔离 DSH_HOME/仓库，走真实 apply 注册的 9 条 route，假 req/res 调用）：**45 PASS / exit 0**（日志 `D:\work\.tmp\t27-review.log`）。
+  - prompt：GET 默认（isCustom=false、含 `${KEY}`/`通过验证`、长度 4090）；POST 自定义 trim 后落盘 prompt.json 并持久；空串/reset 回默认（观察：prompt.json 留 `{"prompt":""}`，未删除；见 F1）；30000 字接受、30001 字 400 且原值不变；PUT 405；非 loopback（10.1.2.3）403；默认提示词不含真实密钥值。
+  - 存储 v3：v2 字符串 store（BASE_URL/E2E_PASSWORD/API_TOKEN/PLAIN）读取即迁 v3 对象 `{KEY:{value,secret}}`，正则推导 secret，磁盘改写 schemaVersion:3；v1 `{vars}` 迁移并保留值；legacy workspace variables/secrets 仅 store 缺失时导入一次（之后改写 legacy 不生效）；显式 `secret:true` 非敏感 key 仍打码、`secret:false` 的 PASSWORD_PLAIN 显示明文且磁盘保留 false；空 value 保留旧 secret 值；非法 key（BAD-KEY）整单 400 带 row 1 + nothing was saved 且 store 不变；createEnv verify2 切换 activeEnv，reveal 指定 env 可读 verify2 值而 default 不变；state 无 secret:true 明文。
+- 独立脚本 `D:\work\.tmp\t27-evidence.mjs`（临时仓库/DSH_HOME + 真实 fixture 4517，真跑 agent-browser）：**13 PASS / exit 0**（日志 `D:\work\.tmp\t27-evidence.log`）。
+  - 显式 secret:true 的 CUSTOM_SECRET（含 `<>/"'\` 变体）代入失败步骤 `find text`：run 响应、evidence/batch.json（argv/error）、workspace/runs/<runId>.json、case 文件/历史、state 均无 raw/JSON 内层/去反斜杠变体；保留 `***` 脱敏标记与 “No element found by text '***' …” 可诊断文本；case 保留 `${CUSTOM_SECRET}` 占位；store 本地按设计保留明文；secret:false 的 PASSWORD_PLAIN 在 state 可见（显式 false 生效）。
+- 仓库 10 脚本：`client-smoke`、`verify-secret-keep`、`t12-ui`、`run-selftest`、`t17-review`、`t9-review`、`t7-review`、`repro-vars2` exit 0；`routes-smoke`、`t13-f5` 首跑 exit 1——原因是 fixture 4517 在 21:49~21:55 间退出（run 报 `net::ERR_CONNECTION_REFUSED`，非实现缺陷）；重启 `node test/fixture/server.mjs`（pid 28904，4517=200）后两者均 exit 0（`routes-smoke: OK`、`t13-f5: OK`）。日志 `D:\work\.tmp\t27-*.log`。
+- 新测试非空转核对：t12-ui.mjs:483-535 断言表头「隐藏」、无 🙈/👁、眼睛按钮含内联 SVG+文字、每个操作格 nowrap、新行 checkbox 默认 false、勾选打码/取消回明文、保存 payload 显式 secret:false/true、提示词 tab 默认加载/保存/重置；t17-review.mjs:118-119 断言磁盘 v3 对象 secret 布尔。
+
+### ③ UI 断言
+
+逻辑渲染（t12-ui，mock React/DOM）已覆盖上列 t26 行为；**真实 DSH 桌面点击未由我执行**（本机无桌面自动化），由 captain 重启后补验。
+
+### ④ findings（全部低危、非阻塞）
+
+- F1（低/文档-实现不一致）：`DESIGN.md:281` 写「POST {reset:true} 或空串恢复默认并**删除自定义文件**」，而 `index.js:182-184` 的 `savePrompt('')` 写 `{"prompt":""}`、`index.js:1203-1205` reset 也调它，prompt.json 不删除（实测复位后文件仍存在且内容为空串）。功能上已恢复默认（isCustom=false）；DESIGN 描述与实现不符。
+- F2（低/文档）：`DESIGN.md:277` 写变量存储路径 `C:/Users/lo2/.dsh/dsh-auto-e2e/workspace/variables.json`，实际为 `~/.dsh/dsh-auto-e2e/variables.json`（`index.js:50` STORE_FILE=LOCAL_ROOT/variables.json；同文件 `DESIGN.md:182` 与 state.variables.storePath 均为实际路径）。
+- F3（低/提示词内容）：`index.js:66` DEFAULT_PROMPT 写用例列表「按名字排序展示」，实际/需求为按 `createdAt` 倒序（`index.js:599`、`DESIGN.md:260`、用户原始要求）。仅误导模型对列表的认知，不影响运行。
+- F4（低/文档）：`DESIGN.md:275` 写操作列「只保 icon … 删除为 X icon」，实现 `client.js:534-542` 为内联 SVG 眼睛+文字「显示/隐藏」、删除为文字「删除」；`test/t12-ui.mjs:493` 也断言眼睛按钮带文字 label。DESIGN 文案过期。
+- O1（观察）：`loadPrompt()` 仅被 prompt 路由与 internals 导出消费（`index.js:1200,1205,1212`），当前 index.js/client.js 无 agent.followup 自动编写/修复流程；提示词是本机持久化配置，等待后续 AI 自动修复功能消费。
+
+**verdict：pass（t27 复审 t26，字节 index.js 479D4F09… / client.js 3B382C95… / DESIGN 07336520…）。**
+
+---
+
+## ⑭ t28 复审：变量表隐藏控制收敛为眼睛按钮（t29，2026-12-16）
+
+### ① 复审字节（当前）
+
+- `client.js` = `B7E5DD1223BB0A299B9B25C033F41C663358FC4D0C8D02E082B0169325FA540F`（44006B）
+- `index.js` = `BB23614657E05D9CB784939E2A6552677BC498C5F4CD561822B3811D273C4C3F`（59699B）——captain 报告仅在 479D4F09… 上修 t27 F3（DEFAULT_PROMPT 第 66 行「按名字排序展示」→「按 createdAt 倒序展示」）；已核第 66 行现文为 createdAt 倒序、全套回归通过；本地无旧字节副本，未做逐行 diff。
+- `DESIGN.md` = `07F4BC00D61959C4CF6621DDD217AC0AA606AB371483D323A4B1A54A3425521B`（30985B）——修 t27 F1/F2/F4 并同步 t28 眼睛单一控件描述（:277 路径、:281 文件保留写 `{"prompt":""}`、:275 无勾选框）。
+- `test/t12-ui.mjs` = `CD20F4C63AE587281F630D98ED49CB2FB16BB22686BDC75701B82BB94D4C0973`（38341B）
+- `test/routes-smoke.mjs` = `8DBAD6D3…`、`test/t17-review.mjs` = `1804306B…`、`test/verify-secret-keep.mjs` = `53E2B523…`（未变）。
+
+### ② 行为核对（client.js VarsTab 当前字节）
+
+- 非阻塞入口全部无 `data-e2e-var-secret` 复选框、无 monkey/eye emoji；每行（**含 + 新增变量的空行**）恒有 `data-e2e-var-eye`（内联 SVG EyeIcon + 文案 显示/隐藏）+「删除」；表头第三列 `data-e2e-var-ops-head` = 「隐藏」；操作 td `whiteSpace: 'nowrap'`（`client.js:261,498-510`）。
+- `secret===true`：VALUE 单元格只渲染掩码 `••••••`（无 input），按钮睁开眼+「显示」，title「显示明文（仅本机）」；`secret===false`：VALUE 为明文 input（placeholder VALUE），按钮带斜杠眼+「隐藏」，title「隐藏（掩码）」（`client.js:487-504`）。
+- `toggleSecret`（`client.js:368-381`）：隐藏→显示时仅当 `persisted && key.trim()!=='' && value===''` 才 POST `/api/auto-e2e/reveal` 并写回 value；显示→隐藏只置 `secret:true`、保留已载入 value，再次显示不重取；错误清空；`add()` 默认 `secret:false`（`client.js:330`）；`save` payload 仍 `{key,value,secret: entry.secret===true}`（`client.js:391`）。
+- `test/t12-ui.mjs` 断言真实：§4（`285-313`）初次 revealCalls=1、揭示后精确明文只出现一次、再点隐藏不重取且 DOM 无明文、按钮文案切换；§5（`315-322`）新行无 checkbox、有 1 个 eye；§17（`490-537`）全局无 `data-e2e-var-secret`、每行 eye 计数=行数、每操作 td nowrap、普通行点眼→掩码→再点恢复 `plain-ui`、`PASSWORD_PLAIN` 新行默认明文保存 `secret:false` 而 `E2E_PASSWORD` 保持 `secret:true`。
+
+### ③ 命令与输出
+
+12 条全部 exit 0：`node --check index.js`、`node --check client.js`、`client-smoke`、`routes-smoke`、`run-selftest`、`verify-secret-keep`、`t9-review`、`t7-review`、`t12-ui`、`repro-vars2`、`t13-f5`、`t17-review`。
+
+- `routes-smoke` 首轮 exit 1：与 captain 并发跑同一脚本，共享 `D:\work/.dsh-auto-e2e/cases` 的 `zz-dom-blocked.json` 造成 `routes-smoke.mjs:503`「switching back restores the original case list」actual/expected 差一条；单独重跑 exit 0（`routes-smoke: OK`），结束后 cases 仅 homepage 两条。
+- 证据输出：`verify-secret-keep` outcome=通过验证；`t12-ui` OK（`plaintextInDomBeforeReveal:false`、`logLines:0`、`revealCalls:1`）；`t17-review` OK；`t13-f5: OK`。日志：`D:\work\.tmp\t29-regress.log`、`D:\work\.tmp\t29-evidence.log`。
+
+### ④ findings（低危、非阻塞）
+
+- F5（低/文档-实现不一致）：`DESIGN.md:184` 仍写「`secret` 由用户行内**勾选**决定（默认按 `KEY` 名正则 `/(PASSWORD|SECRET|TOKEN)/i` 推断）；勾选隐藏后…**取消隐藏**且值为空时自动调 `reveal`」——t28 后已无勾选，新行默认 `secret:false`（`client.js:330`、`t12-ui:524-537`），`DESIGN.md:275` 才是当前准确描述。t27 的 F1/F2/F4 已随 DESIGN 07F4BC00 修复，F3 已随 index BB236146 修复，O1（提示词仅存储、无自动修复流程）仍成立。
+
+**verdict：pass（t29 复审 t28 + t27 文档/提示词修复，字节如上；真实 DSH 桌面点击由 captain 复验）。**

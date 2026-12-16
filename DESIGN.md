@@ -180,7 +180,8 @@
 > ```
 >
 > - 只有一份文件：`~/.dsh/dsh-auto-e2e/variables.json`；不进项目、不进 git。
-> - **store 存在即唯一权威**：workspace 旧 `variables.json`/`secrets.json` 只在 store 不存在时一次性导入 `default`；旧 `schemaVersion:1` 的平铺 `{vars}` 读到即迁移为 v2（t16 根因 b）。
+> - **store 存在即唯一权威**：workspace 旧 `variables.json`/`secrets.json` 只在 store 不存在时一次性导入 `default`；旧 `schemaVersion:1` 的平铺 `{vars}` 与 v2 读到即迁移为 v3（t26）。
+> - **v3 形状**：`{ schemaVersion:3, activeEnv, envs: { "<env>": { "<KEY>": { "value": "...", "secret": true|false } } } }`。`secret` 是显式布尔，由每行唯一的眼睛按钮切换（t28：无勾选框，不再按 `KEY` 名正则推断）；新增行默认 `secret:false`，点眼睛即隐藏。`secret:true` 时值仍只存 `variables.json`（本机明文，打码仅防误泄）；从隐藏切到显示且该行已保存、KEY 非空、VALUE 为空时自动调 `reveal` 回填真实值，切换回隐藏不清空已载入值。
 > - 面板：环境下拉 + 新建/删除（`default` 不可删）；切换即 `setActive`；Run 默认取 `activeEnv`，用例可写 `"env": "dev"` 覆盖。
 > - 保存整表提交 `{env, entries}`；**非法 KEY 让整单失败返回 400 并指出行号，不再静默丢弃**（t16 根因 a）。
 > - `reveal` / `export-env` 都接受 `env`；导出只回文本（`.env` 或 `.env.<env>`），**不写项目目录**。
@@ -259,7 +260,7 @@
 - 排序：`createdAt` **倒序**（固定，不做排序切换）。
 - 每行：名称 / 状态点 / 最近耗时 / 最近运行时间 / 黄标（`bugRefs` 为空）/ 单条 `▶ Run`。
 - `▶ Run`：**只跑这一条**，跑完就地更新状态与耗时，不刷新整页。
-- `Run All` 在右上角；≥30% 失败率暂停弹窗（二期实现，按钮本期可置灰或隐藏——见 §6.3）。
+- `Run All` 在面板右上角（全局，用例/环境变量/提示词三个 tab 都可点）；串行重跑全部，跑完一条算一次失败率，失败率超过 30% 立即停止并提示「请先确认失败的用例，再决定是否继续重跑」。
 - 禁用态：`autoFixDisabled = true` 时行尾显示「自动修复已关闭」小标记。
 
 **② 用例详情**
@@ -269,12 +270,17 @@
 - 历史：`history[]` 时间线（含「agent 修复」条目及其原因）。
 - 操作：`Run` / `编辑 expect` / `关闭自动修复` / `查看 diff`（Q4）。
 
-**③ 变量页**
+**③ 环境变量页（tab 文案：环境变量）**
 - 环境维度（t16）：环境下拉（`default/dev/test` + 自建）+「新建环境 / 删除环境」；**内联输入框 + 二次确认**，不用 `window.prompt`（Electron 里它返回空串，会导致“点了没反应”）。`default` 禁删；每个环境一套变量；切换即 `setActive`；Run 注入当前环境，用例可写 `"env": "dev"` 覆盖。
-- 表格：`KEY` / 值（`secrets` 默认 `••••••`，点该行眼睛调 `/reveal` 只解锁这一行）/ 删除；空表显示空态行“还没有变量”。`+ 新增变量`、`保存`、`导出 .env`（只返回文本，不写文件）。
-- 行 key 用稳定 `entry.id`，不用索引（否则输入逐字符重建丢焦点）；DOM 钩子 `data-e2e-var-row/key/value/eye`、`data-e2e-vars-empty`、`data-e2e-var-message`、`data-e2e-env-name/confirm/cancel/delete-confirm/delete-cancel` 供真实浏览器测试。
-- 只作用于**当前工作区、本机插件存储**：`C:/Users/lo2/.dsh/dsh-auto-e2e/workspace/variables.json`（v2：`schemaVersion:2, activeEnv, envs`）；旧 v1 `{vars}` 读到即迁移；legacy workspace 变量仅在 store 不存在时一次性导入 `default`。**不写项目 `.env`、不改 `.gitignore`**。
+- 表格：`KEY` / `VALUE` / 操作（t28：表头第三列「隐藏」；每行——包括 `+ 新增变量` 的空行——只有一个眼睛按钮 `data-e2e-var-eye`（内联 SVG）+「删除」，**没有隐藏勾选框**。`secret=true` 为隐藏态：VALUE 显示 `••••••`，眼睛为睁开眼+「显示」；`secret=false` 为显示态：VALUE 是可编辑明文 input，眼睛为带斜杠眼+「隐藏」。点眼睛即翻转该行 `secret`；隐藏→显示且该行已保存、KEY 非空、VALUE 为空时调 `/api/auto-e2e/reveal`（仅本机回环）取回真实值；显示→隐藏不清空已载入值。无 emoji，`aria-label`/`title` 带中文）。空表显示空态行“还没有变量”。`+ 新增变量`、`保存`（提交 `{key,value,secret}`）、`导出 .env`（只返回文本，不写文件）。
+- 行 key 用稳定 `entry.id`，不用索引（否则输入逐字符重建丢焦点）；DOM 钩子 `data-e2e-var-row/key/value/eye/remove`、`data-e2e-var-ops-head`、`data-e2e-vars-empty`、`data-e2e-var-message`、`data-e2e-env-name/confirm/cancel/delete-confirm/delete-cancel` 供真实浏览器测试。
+- 只作用于**当前工作区、本机插件存储**：`~/.dsh/dsh-auto-e2e/variables.json`（v3：`schemaVersion:3, activeEnv, envs`；本机实测路径 `C:\Users\lo2\.dsh\dsh-auto-e2e\variables.json`）；旧 v1/v2 读到即迁移；legacy workspace 变量仅在 store 不存在时一次性导入 `default`。**不写项目 `.env`、不改 `.gitignore`**。
 - 非法 KEY（如 `api.url`、含空格/中文）整单拒绝：400 + 行号 + “nothing was saved”，行留在屏幕上。
+
+**④ 提示词页（tab 文案：提示词）**
+- `GET/POST /api/auto-e2e/prompt`：保存用户自定义提示词到 `~/.dsh/dsh-auto-e2e/prompt.json`（`prompt` 字符串，≤30000 字）；`POST {reset:true}` 或空串恢复默认——实现是把 `{"prompt":""}` 写入 `prompt.json`（文件保留不删），`isCustom=false`；有效提示词=`prompt.json` 存在且 `prompt` 去空白非空 ? 自定义 : `DEFAULT_PROMPT`。
+- `DEFAULT_PROMPT`：随插件默认提示词，供 DSH 模型完成「根据需求/代码改动自动编写与修复基于 agent-browser 的 E2E 测试脚本」；内容覆盖三条首要原则（脚本即缓存 / 真实优先 / 确定性）、路径与环境变量占位、工作流程（侦察→编写→验证到「通过验证」→沉淀）、用例 JSON schema 与 batch step 示例、默认可判定验收标准、定位器规范（语义优先、禁脆弱定位）、等待规范（条件 wait、禁 sleep）、测试数据隔离、失败自愈（脚本过期/产品 bug/环境问题分类、2 轮或 10 分钟停止）、安全边界。用户修改提示词即可调整模型自动测试流程。
+- DOM 钩子：`data-e2e-prompt-input/save/reset/copy/state/message`、`data-e2e-prompt`、`data-e2e-prompt-error`。
 
 ---
 

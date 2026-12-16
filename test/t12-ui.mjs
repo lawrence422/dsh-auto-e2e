@@ -172,6 +172,8 @@ let stateTitle = ''
 let stateRepoRoot = 'D:/work'
 const savedSettings = []
 let runAllCalls = 0
+let promptCalls = []
+let promptText = 'DEFAULT PROMPT: write e2e with agent-browser; use ${KEY} placeholders; require 通过验证'
 let envText = '# exported\nBASE_URL="http://127.0.0.1:4517"\nE2E_PASSWORD="' + SECRET + '"\n'
 
 globalThis.fetch = async (url, options = {}) => {
@@ -210,8 +212,8 @@ globalThis.fetch = async (url, options = {}) => {
           }
         }
       }
-      const secretKeys = savedPayload.filter((e) => /(PASSWORD|SECRET|TOKEN)/i.test(e.key))
-      entries = savedPayload.map((e) => ({ key: e.key, value: /(PASSWORD|SECRET|TOKEN)/i.test(e.key) ? '' : e.value, secret: /(PASSWORD|SECRET|TOKEN)/i.test(e.key), masked: /(PASSWORD|SECRET|TOKEN)/i.test(e.key) ? '••••••' : null }))
+      const secretKeys = savedPayload.filter((e) => e.secret === true)
+      entries = savedPayload.map((e) => ({ key: e.key, value: e.secret === true ? '' : e.value, secret: e.secret === true, masked: e.secret === true ? '••••••' : null }))
       return json({ ok: true, activeEnv, env: activeEnv, envs: ['default', 'dev', 'test'], entries, storePath: 'C:/Users/lo2/.dsh/dsh-auto-e2e/variables.json', secrets: secretKeys.map((e) => ({ key: e.key, masked: '••••••' })) })
     }
     return json({ ok: true, activeEnv, env: activeEnv, envs: ['default', 'dev', 'test'], entries, storePath: 'C:/Users/lo2/.dsh/dsh-auto-e2e/variables.json', vars: {}, secrets: entries.filter((e) => e.secret).map((e) => ({ key: e.key, masked: '••••••' })) })
@@ -221,6 +223,14 @@ globalThis.fetch = async (url, options = {}) => {
     return json({ ok: true, key: body.key, value: SECRET })
   }
   if (url.includes('export-env')) return json({ ok: true, envText, keys: 2, filename: '.env', plaintext: true })
+  if (url.includes('prompt')) {
+    promptCalls.push(body)
+    if ((options.method || 'GET') === 'POST') {
+      if (body && body.reset === true) promptText = 'DEFAULT PROMPT: write e2e with agent-browser; use ${KEY} placeholders; require 通过验证'
+      else promptText = String((body && body.prompt) || '').trim() || 'DEFAULT PROMPT: write e2e with agent-browser; use ${KEY} placeholders; require 通过验证'
+    }
+    return json({ ok: true, prompt: promptText, defaultPrompt: 'DEFAULT PROMPT: write e2e with agent-browser; use ${KEY} placeholders; require 通过验证', isCustom: promptText !== 'DEFAULT PROMPT: write e2e with agent-browser; use ${KEY} placeholders; require 通过验证' })
+  }
   if (url.includes('case?')) return json(DETAIL)
   if (url.includes('run')) return json({ ok: true, run: DETAIL.latestRun, case: CASES[0] })
   if (url.includes('state')) return json({ ok: true, repoRoot: stateRepoRoot, title: stateTitle, casesDir: `${stateRepoRoot}/.dsh-auto-e2e/cases`, localRoot: 'C:/Users/lo2/.dsh/dsh-auto-e2e', cases: CASES, variables: { keys: ['BASE_URL'], secrets: ['E2E_PASSWORD'], storePath: 'C:/Users/lo2/.dsh/dsh-auto-e2e/variables.json', count: 2, env: activeEnv, activeEnv, envs: ['default', 'dev', 'test'] } })
@@ -254,9 +264,9 @@ await flush()
 if (process.env.T12_DEBUG) console.error('TREE:', textOf(tree).slice(0, 400), 'LOGS:', logs, 'ROOT:', String(Root))
 const firstRender = JSON.stringify(tree)
 
-// 1) 两个 tab、没有「详情」tab、列表倒序
-const tabLabels = findAll((node) => node.type === 'button' && ['用例', '环境变量'].includes(textOf(node).trim())).map((n) => textOf(n).trim())
-assert.deepEqual(tabLabels, ['用例', '环境变量'], `tabs must be only 用例/环境变量, got ${JSON.stringify(tabLabels)}`)
+// 1) 三个 tab、没有「详情」tab、列表倒序
+const tabLabels = findAll((node) => node.type === 'button' && ['用例', '环境变量', '提示词'].includes(textOf(node).trim())).map((n) => textOf(n).trim())
+assert.deepEqual(tabLabels, ['用例', '环境变量', '提示词'], `tabs must be 用例/环境变量/提示词, got ${JSON.stringify(tabLabels)}`)
 assert.ok(!allStrings(tree).some((s) => s.trim() === '详情'), 'no 详情 tab allowed')
 const rowIds = findAll((node) => node.props && node.props['data-e2e-case-row']).map((n) => n.props['data-e2e-case-row'])
 assert.deepEqual(rowIds, CASES.map((c) => c.id), 'case rows keep the given createdAt desc order')
@@ -288,13 +298,19 @@ await act(eyeToggle[0].props.onClick)
 assert.equal(revealCalls, 1, 'eye click calls /reveal once')
 const revealInputs = findAllIn(varRowByKey('E2E_PASSWORD'), (node) => node.type === 'input').map((input) => input.props.value)
 assert.ok(revealInputs.includes(SECRET), 'revealed row shows the exact value')
+const eyeAfterReveal = findAllIn(varRowByKey('E2E_PASSWORD'), (node) => node.type === 'button' && node.props['data-e2e-var-eye'] !== undefined)[0]
+assert.equal(textOf(eyeAfterReveal).trim(), '隐藏', 'revealed row eye button says 隐藏')
+const revealValueInput = findAllIn(varRowByKey('E2E_PASSWORD'), (node) => node.type === 'input' && node.props['data-e2e-var-value'] !== undefined)[0]
+assert.equal(revealValueInput.props.placeholder, 'VALUE', 'revealed value input uses VALUE placeholder')
 const afterReveal = JSON.stringify(tree)
 assert.equal((afterReveal.split(SECRET).length - 1), 1, 'revealed plaintext appears exactly once in DOM')
 assert.ok(JSON.stringify(tree).includes('http://127.0.0.1:4517'), 'non-secret BASE_URL row stays plaintext and intact')
 
 const eyeToggleAgain = findAllIn(varRowByKey('E2E_PASSWORD'), (node) => node.props && node.props['data-e2e-var-eye'])
 await act(eyeToggleAgain[0].props.onClick)
+assert.equal(revealCalls, 1, 'hiding again does not refetch /reveal')
 assert.equal(JSON.stringify(tree).includes(SECRET), false, 'second click masks it again')
+assert.equal(textOf(findAllIn(varRowByKey('E2E_PASSWORD'), (node) => node.type === 'button' && node.props['data-e2e-var-eye'] !== undefined)[0]).trim(), '显示', 'masked row eye button says 显示')
 
 // 5) 新增、编辑、删除、保存一次提交
 await act(findAll((node) => node.props && 'data-e2e-var-add' in node.props)[0].props.onClick)
@@ -302,12 +318,14 @@ assert.ok(emptyVarRow(), 'add creates one empty row')
 const newRow = emptyVarRow()
 const newInputs = findAllIn(newRow, (node) => node.type === 'input')
 assert.equal(newInputs.length, 2, 'new row has key/value inputs')
+assert.equal(findAllIn(newRow, (node) => node.props && node.props['data-e2e-var-secret'] !== undefined).length, 0, 'new row has no hide checkbox')
+assert.equal(findAllIn(newRow, (node) => node.type === 'button' && node.props['data-e2e-var-eye'] !== undefined).length, 1, 'new row has one eye toggle')
 await act(() => newInputs[0].props.onChange({ target: { value: 'ZZ_UI_NEW' } }))
 await act(() => newInputs[1].props.onChange({ target: { value: 'plain-ui' } }))
 
 // 5b) 编辑已有非密行
 const baseRow = varRowByKey('BASE_URL')
-const baseInputs = findAllIn(baseRow, (node) => node.type === 'input')
+const baseInputs = findAllIn(baseRow, (node) => node.type === 'input' && node.props.type !== 'checkbox')
 assert.equal(baseInputs.length, 2, 'BASE_URL row keeps key+value inputs')
 await act(() => baseInputs[1].props.onChange({ target: { value: 'http://127.0.0.1:4517/edited' } }))
 
@@ -333,7 +351,7 @@ assert.equal(textOf(tree).includes('已保存到 .env'), false, 'old misleading 
 
 // 6) 导出 .env 只生成文本
 await act(clickButton('导出 .env'))
-const textarea = findOne((node) => node.type === 'textarea')
+const textarea = findOne((node) => node.type === 'textarea' && node.props.readOnly === true)
 assert.ok(textarea.props.value.includes('BASE_URL='), 'export textarea holds .env text')
 assert.ok(textarea.props.value.includes('E2E_PASSWORD='), 'export includes the password line (plaintext by design)')
 
@@ -468,6 +486,70 @@ assert.equal(runAllChain.some((node) => node.props && node.props.style && node.p
 const barChain = findPathTo((node) => node.props && node.props['data-e2e-run-all-bar'] !== undefined)
 assert.ok(barChain, 'Run All bar rendered on the vars tab')
 assert.equal(barChain.some((node) => node.props && node.props.style && node.props.style.display === 'none'), false, 'Run All bar has no display:none ancestor')
+
+// 17) t28：变量表隐藏控制只有眼睛按钮 —— 无勾选框、每行都有内联 SVG 眼睛+「显示/隐藏」文案、操作列一行不换行、表头为「隐藏」。
+await act(clickButton('环境变量'))
+const opsHead = findOne((node) => node.props && 'data-e2e-var-ops-head' in node.props)
+assert.equal(textOf(opsHead).trim(), '隐藏', 'operation column header renamed to 隐藏')
+assert.equal(JSON.stringify(tree).includes('🙈'), false, 'no monkey emoji in variables table')
+assert.equal(JSON.stringify(tree).includes('👁'), false, 'no eye emoji in variables table')
+assert.equal(findAll((node) => node.props && node.props['data-e2e-var-secret'] !== undefined).length, 0, 'no hide checkbox anywhere in the variables table')
+const pwdRow2 = varRowByKey('E2E_PASSWORD')
+assert.ok(textOf(pwdRow2).includes('••••••'), 'E2E_PASSWORD starts masked')
+const eyeBtns = findAllIn(pwdRow2, (node) => node.type === 'button' && node.props['data-e2e-var-eye'] !== undefined)
+assert.equal(eyeBtns.length, 1, 'secret row has exactly one eye button')
+assert.ok(findAllIn(eyeBtns[0], (node) => node.type === 'svg').length >= 1, 'eye button uses an inline SVG icon')
+assert.equal(textOf(eyeBtns[0]).trim(), '显示', 'masked row eye button says 显示')
+assert.equal(findAll((node) => node.type === 'button' && node.props['data-e2e-var-eye'] !== undefined).length, varRows().length, 'every row has an eye button')
+const opsCells = findAll((node) => node.type === 'td' && node.props && node.props.style && node.props.style.whiteSpace === 'nowrap' && JSON.stringify(node).includes('data-e2e-var-eye'))
+assert.equal(opsCells.length, varRows().length, 'every operations cell has nowrap style')
+
+// 普通行点眼睛：隐藏（掩码，按钮变「显示」）→ 再点恢复明文（值为已输入的 plain-ui）。
+const plainRow = varRowByKey('ZZ_UI_NEW')
+assert.equal(findAllIn(plainRow, (node) => node.type === 'input' && node.props['data-e2e-var-value'] !== undefined).length, 1, 'plain row renders editable input')
+const plainEye = findAllIn(plainRow, (node) => node.type === 'button' && node.props['data-e2e-var-eye'] !== undefined)[0]
+assert.equal(textOf(plainEye).trim(), '隐藏', 'plain row eye button says 隐藏 while plaintext is visible')
+await act(plainEye.props.onClick)
+const plainRowHidden = varRowByKey('ZZ_UI_NEW')
+assert.ok(textOf(plainRowHidden).includes('••••••'), 'clicking eye masks the row')
+assert.equal(findAllIn(plainRowHidden, (node) => node.type === 'input' && node.props['data-e2e-var-value'] !== undefined).length, 0, 'hidden row renders no value input')
+assert.equal(textOf(findAllIn(plainRowHidden, (node) => node.type === 'button' && node.props['data-e2e-var-eye'] !== undefined)[0]).trim(), '显示', 'hidden row eye button says 显示')
+await act(findAllIn(plainRowHidden, (node) => node.type === 'button' && node.props['data-e2e-var-eye'] !== undefined)[0].props.onClick)
+const plainRowShown = varRowByKey('ZZ_UI_NEW')
+assert.equal(textOf(plainRowShown).includes('••••••'), false, 'second eye click shows plaintext again')
+const plainShownInput = findAllIn(plainRowShown, (node) => node.type === 'input' && node.props['data-e2e-var-value'] !== undefined)[0]
+assert.equal(plainShownInput.props.value, 'plain-ui', 'second eye click keeps the loaded value')
+assert.equal(textOf(findAllIn(plainRowShown, (node) => node.type === 'button' && node.props['data-e2e-var-eye'] !== undefined)[0]).trim(), '隐藏', 'shown row eye button says 隐藏')
+
+// PASSWORD 命名的新增行默认 secret:false（明文），保存后仍为明文（不再按名字自动隐藏）。
+await act(findAll((node) => node.props && 'data-e2e-var-add' in node.props)[0].props.onClick)
+const pwPlainRow = emptyVarRow()
+assert.equal(findAllIn(pwPlainRow, (node) => node.type === 'button' && node.props['data-e2e-var-eye'] !== undefined).length, 1, 'new row has an eye button')
+const pwPlainInputs = findAllIn(pwPlainRow, (node) => node.type === 'input')
+assert.equal(pwPlainInputs.length, 2, 'new row has key + value inputs (no checkbox)')
+await act(() => pwPlainInputs[0].props.onChange({ target: { value: 'PASSWORD_PLAIN' } }))
+await act(() => pwPlainInputs[1].props.onChange({ target: { value: 'plain-pw' } }))
+await act(findAll((node) => node.props && 'data-e2e-var-save' in node.props)[0].props.onClick)
+const pwPlainSaved = varRowByKey('PASSWORD_PLAIN')
+assert.ok(JSON.stringify(pwPlainSaved).includes('plain-pw'), 'PASSWORD-like key saved with explicit secret:false stays plaintext')
+assert.equal(textOf(pwPlainSaved).includes('••••••'), false)
+assert.equal(savedPayload.find((e) => e.key === 'PASSWORD_PLAIN').secret, false, 'save payload carries explicit secret:false')
+assert.equal(savedPayload.find((e) => e.key === 'E2E_PASSWORD').secret, true, 'save payload carries explicit secret:true')
+
+// 18) t26：提示词 tab —— 默认提示词、保存自定义、恢复默认。
+await act(clickButton('提示词'))
+const promptArea = findOne((node) => node.type === 'textarea' && node.props['data-e2e-prompt-input'] !== undefined)
+assert.ok(promptArea.props.value.includes('DEFAULT PROMPT'), 'default prompt is loaded into the editor')
+assert.ok(textOf(tree).includes('默认提示词'), 'state says default prompt is active')
+await act(() => promptArea.props.onChange({ target: { value: '自定义 E2E 提示词' } }))
+await act(findAll((node) => node.props && 'data-e2e-prompt-save' in node.props)[0].props.onClick)
+assert.ok(promptCalls.some((b) => b && b.prompt === '自定义 E2E 提示词'), 'prompt save POSTs /prompt')
+assert.ok(textOf(tree).includes('已保存提示词'), 'prompt save shows confirmation')
+assert.ok(textOf(tree).includes('自定义提示词'), 'state flips to custom prompt')
+await act(findAll((node) => node.props && 'data-e2e-prompt-reset' in node.props)[0].props.onClick)
+assert.ok(promptCalls.some((b) => b && b.reset === true), 'prompt reset POSTs {reset:true}')
+assert.ok(textOf(tree).includes('已恢复默认提示词'), 'prompt reset shows confirmation')
+assert.ok(findOne((node) => node.type === 'textarea' && node.props['data-e2e-prompt-input'] !== undefined).props.value.includes('DEFAULT PROMPT'), 'editor shows default after reset')
 
 console.log(JSON.stringify({
   ok: true,
