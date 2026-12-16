@@ -659,4 +659,8 @@ verifier 本机无桌面自动化工具，未亲自真点；t24 结单未附桌�
 - 说明：测试脚本会改本机 store/用例并恢复；`run-selftest` 后 homepage-smoke 状态为通过验证。
 
 ### ⑩4 真实桌面端复验
-- 待做（host index.js 改动需 DSH 重启；client.js 改动需 Ctrl+R 重载）：重启后打开 Auto E2E → 展开用例 → 点击 expect 编辑 → 失焦恢复 / 保存触发真实模型调用 → steps/checks 更新与提示文案；同时确认真实模型调用（当前默认模型）可用或在 UI 显示错误原因。
+- 重启 DSH 后打开 Auto E2E → 展开 `homepage-missing-text`：`expect` 点击进入编辑（textarea + 同一行最右「保存」按钮），失焦/Esc 恢复原值（截图 `.tmp/v3.png`、`.tmp/w4.png`、`.tmp/w5.png`）。
+- 编辑 expect 并点「保存」：按钮变「优化中…」（`.tmp/v5.png`）；约数秒后真实默认模型调用返回，落盘 `pendingRecompile=false`、`status=未运行`，`steps` 2→3、`checks` 1→2；面板显示绿字「已保存 expect，并已调用模型按提示词优化 steps 与 checks」与新的 steps/checks（`.tmp/v6.png`）。`wait --fn` 为 agent-browser 合法参数（`agent-browser wait --help` 确认）。
+- 使用插件默认提示词（`~/.dsh/dsh-auto-e2e/prompt.json` 不存在）。
+- 验证后用备份还原 `homepage-missing-text.json`（人为失败样例保持原样），重载 webview 并重新打开面板（`.tmp/v8.png`）。
+- 提交：`262f3bf`（已推送 main）。
